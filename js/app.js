@@ -151,7 +151,7 @@ async function record() {
     busy = false;
     live = new Float32Array(Math.ceil(engine.duration / HOP));
     lastLive = null;
-    engine.record(parts(mode, true), $('#monitor').checked);
+    engine.record(parts(mode, true), $('#monitor').checked, $('#count-in').checked ? 3 : 0);
     say('Recording. Sing! Press Stop when you are done.');
   } catch (error) {
     console.error(error);
@@ -166,8 +166,8 @@ async function finish() {
   const id = loadId;
   const recorded = await engine.finish();
   if (!recorded || id !== loadId) return;
-  engine.seek(recorded.start);
-  if (recorded.samples.length < recorded.sampleRate / 2) {
+  engine.seek(recorded.origin);
+  if (recorded.start + recorded.samples.length / recorded.sampleRate - recorded.origin < 0.5) {
     live = null;
     say('That take was too short, and was not kept.');
   } else {
@@ -431,6 +431,13 @@ function drawPitch(position) {
   g.font = '14px system-ui, sans-serif';
   g.fillStyle = tuning === 'on the note' ? '#4cc38a' : '#fff';
   g.fillText(tuning, width * 3 / 8 + 8, 18);
+  if (engine.countdown) {
+    g.font = 'bold 96px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillStyle = '#fff';
+    g.fillText(Math.ceil(engine.countdown), width / 2, height / 2 + 34);
+    g.textAlign = 'start';
+  }
 }
 
 // ---- Songs ----

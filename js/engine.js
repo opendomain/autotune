@@ -1,6 +1,7 @@
 // Web Audio: playback, the microphone and rendering. A "part" is { key, buffer, gain, pan }.
 
 const RAMP = 0.015;
+const PICKUP = 0.5; // seconds kept from before the end of a count-in, for a singer who starts early
 
 /** Connects the parts to the output. The same for playback and for export, so both sound alike. */
 function graph(ctx, parts, limit = true) {
@@ -58,11 +59,11 @@ export class Engine {
     return Boolean(this.#take);
   }
 
-  play(parts) {
+  play(parts, delay = 0.1) {
     this.#silence();
     this.ctx.resume();
     this.#nodes = graph(this.ctx, parts);
-    this.#startedAt = this.ctx.currentTime + 0.1;
+    this.#startedAt = this.ctx.currentTime + delay;
     for (const { source } of this.#nodes.values()) {
       if (this.#offset < source.buffer.duration) source.start(this.#startedAt, this.#offset);
     }
@@ -130,7 +131,25 @@ export class Engine {
     return (this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0) + input;
   }
 
-  record(parts, monitor) {
+  /** Seconds until the singer is to start, or 0. */
+  get countdown() {
+    return this.#take ? Math.max(0, this.#take.goAt - this.ctx.currentTime) : 0;
+  }
+
+  #beep(at) {
+    const tone = new OscillatorNode(this.ctx, { frequency: 1000 });
+    const level = new GainNode(this.ctx, { gain: 0.2 });
+    tone.connect(level).connect(this.ctx.destination);
+    tone.start(at);
+    tone.stop(at + 0.08);
+    return tone;
+  }
+
+  /**
+   * Records from the playhead. A count-in of some seconds gives one beep each second, and the music starts that much
+   * before the playhead, as far as the song goes back.
+   */
+  record(parts, monitor, countIn = 0) {
     const node = new AudioWorkletNode(this.ctx, 'recorder', {
       numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
     });
@@ -142,7 +161,12 @@ export class Engine {
         take.chunks.push(data.samples);
       };
     });
-    this.play(parts);
+    const origin = this.#offset;
+    const lead = Math.min(countIn, origin);
+    this.#offset = origin - lead;
+    this.play(parts, countIn - lead + 0.1);
+    Object.assign(take, { origin, countIn, goAt: this.#startedAt + lead });
+    take.beeps = Array.from({ length: countIn }, (_, i) => this.#beep(take.goAt - countIn + i));
     this.#mic.source.connect(node);
     take.analyser = new AnalyserNode(this.ctx, { fftSize: 4096 }); // for the live pitch line
     this.#mic.source.connect(take.analyser);
@@ -150,7 +174,10 @@ export class Engine {
     this.#take = take;
   }
 
-  /** Ends the take. Returns { samples, sampleRate, start }, where start is the song time of the first sample. */
+  /**
+   * Ends the take. Returns { samples, sampleRate, start, origin }: the song times of the first sample, and of where
+   * the singer was to start.
+   */
   async finish() {
     const take = this.#take;
     if (!take) return null;
@@ -158,6 +185,7 @@ export class Engine {
     const start = this.#startedAt;
     const offset = this.#offset;
     this.pause();
+    for (const beep of take.beeps) beep.stop();
     take.node.port.postMessage('stop');
     await take.done;
     this.#mic.source.disconnect();
@@ -165,7 +193,11 @@ export class Engine {
     let at = 0;
     for (const chunk of take.chunks) { samples.set(chunk, at); at += chunk.length; }
     const { sampleRate } = this.ctx;
-    return { samples, sampleRate, start: offset + (take.first ?? 0) / sampleRate - start };
+    let first = offset + (take.first ?? 0) / sampleRate - start;
+    // What was said or coughed during the count-in is not part of the take.
+    const skip = take.countIn ? Math.max(0, Math.round((take.origin - PICKUP - first) * sampleRate)) : 0;
+    first += skip / sampleRate;
+    return { samples: samples.slice(skip), sampleRate, start: first, origin: take.origin };
   }
 
   decode(data) {
