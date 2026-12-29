@@ -42,7 +42,6 @@ let previous = null;  // the take from before the last re-sung line
 
 const kind = () => tracks[guide]?.kind ?? 'voice';
 
-/** Shows the controls and words that fit what is being replaced. */
 // A type that you chose yourself is kept in this browser, in place of the guess from the name.
 const typeKey = (songId, name) => `autotune-type:${songId}:${name}`;
 function rememberedType(songId, name) {
@@ -55,6 +54,7 @@ function rememberedType(songId, name) {
 function rememberType(songId, track) {
   try { localStorage.setItem(typeKey(songId, track.name), track.kind); } catch { /* kept for this visit only */ }
 }
+/** Shows the controls and words that fit what is being replaced. */
 function showKind() {
   const type = kind();
   const voice = type === 'voice';

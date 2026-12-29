@@ -71,6 +71,8 @@ The four corrections work on the recorded take, not live. **Hear myself** gives 
 - The latest take of each song is saved in this browser, with its key, speed and vocal track. It is not uploaded.
   A new take replaces it, and Undo re-sing does not survive a reload.
 
+[PROMPT.md](PROMPT.md) has the prompt that describes the app, and each step and decision. It is updated with every change.
+
 ## Layout
 
 | File | Purpose |
