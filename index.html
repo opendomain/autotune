@@ -60,6 +60,10 @@
       <label title="Three beeps before you start. Partway into a song, the music also starts 3 seconds earlier"><input type="checkbox" id="count-in" checked> Count-in before recording</label>
       <label title="Only with headphones: on speakers it howls"><input type="checkbox" id="monitor"> Hear myself while recording</label>
       <p class="hint">Wear headphones, so that the microphone records only your voice. The four corrections are applied to your take after you sing; turn them at any time.</p>
+      <div class="redo">
+        <button id="redo-line" disabled title="Sing only the line at the playhead again. It is shaded in the graph. The rest of your take stays">Re-sing line</button>
+        <button id="undo-line" disabled title="Go back to the take from before the last re-sung line">Undo re-sing</button>
+      </div>
       <canvas id="pitch" aria-label="Pitch of the vocal track and of your voice"></canvas>
       <p class="hint legend"><span class="c-guide">■ vocal track</span> <span class="c-raw">■ as you sang (white while recording)</span> <span class="c-tuned">■ tuned</span></p>
       <div class="exports">

@@ -293,3 +293,40 @@ export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing =
   const pitch = timed.f0.map((f, i) => f * ratios[i]);
   return { out, shifts, pitch: { raw: before.f0, tuned: pitch } };
 }
+
+/** The sung lines of the vocal track, as { start, end } in seconds: phrases with only short breaths between them. */
+export function lines(rms) {
+  const found = [];
+  for (const [start, end] of phrases(rms)) {
+    const last = found.at(-1);
+    if (last && start - last[1] < 50 && end - last[0] <= 800) last[1] = end; // at most 8 seconds
+    else found.push([start, end]);
+  }
+  // A little room before and after, but never into the neighbouring line.
+  return found.map(([start, end], i) => {
+    const before = i ? (start - found[i - 1][1]) / 2 : start;
+    const after = i + 1 < found.length ? (found[i + 1][0] - end) / 2 : 30;
+    return { start: (start - Math.min(30, before)) * HOP, end: (end + Math.min(30, after)) * HOP };
+  });
+}
+
+/**
+ * Replaces the part from..to (in seconds) of a take with that part of a new recording, with short fades. Both are
+ * { samples, sampleRate, start }, with start on the same clock as from and to.
+ */
+export function splice(take, patch, from, to) {
+  const { sampleRate } = take;
+  const start = Math.min(take.start, from);
+  const end = Math.max(take.start + take.samples.length / sampleRate, to);
+  const out = new Float32Array(Math.round((end - start) * sampleRate));
+  out.set(take.samples.subarray(0, out.length), Math.round((take.start - start) * sampleRate));
+  const first = Math.round((from - start) * sampleRate);
+  const last = Math.min(out.length, Math.round((to - start) * sampleRate));
+  const offset = Math.round((start - patch.start) * sampleRate);
+  const fade = Math.round(0.015 * sampleRate);
+  for (let n = first; n < last; n++) {
+    const mix = Math.min(1, (n - first) / fade, (last - n) / fade);
+    out[n] = out[n] * (1 - mix) + (patch.samples[n + offset] ?? 0) * mix;
+  }
+  return { samples: out, sampleRate, start };
+}

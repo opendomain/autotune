@@ -1,7 +1,7 @@
 // node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HOP, analyze, place, process, retime, phraseShifts } from '../js/dsp.js';
+import { HOP, analyze, lines, place, process, retime, phraseShifts, splice } from '../js/dsp.js';
 
 const SR = 48000;
 
@@ -79,4 +79,21 @@ test('places a take on the song timeline', () => {
   assert.deepEqual([...place(take, 1, 2, 5)], [0, 0, 1, 2, 3]);
   assert.deepEqual([...place(take, 1, -2, 5)], [3, 4, 0, 0, 0]);
   assert.deepEqual([...place(take, 1, 9, 3)], [0, 0, 0]);
+});
+
+test('lines join short breaths and keep apart from each other', () => {
+  const found = lines(analyze(song([[1, 0.8, 220], [2.1, 0.5, 262], [4, 1, 196]]), SR).rms);
+  assert.equal(found.length, 2);
+  assert.ok(Math.abs(found[0].start - 0.7) < 0.05 && Math.abs(found[0].end - 2.9) < 0.05);
+  assert.ok(found[0].end <= found[1].start);
+});
+
+test('splice replaces only the chosen part, and can extend a take', () => {
+  const take = { samples: new Float32Array(3000).fill(1), sampleRate: 1000, start: 0 };
+  const patch = { samples: new Float32Array(5000).fill(2), sampleRate: 1000, start: 0.5 };
+  const got = splice(take, patch, 1, 2);
+  assert.deepEqual([got.samples[999], got.samples[1500], got.samples[2000]], [1, 2, 1]);
+  const longer = splice(take, patch, 3.5, 4);
+  assert.equal(longer.samples.length, 4000);
+  assert.deepEqual([longer.samples[2999], longer.samples[3200], longer.samples[3700]], [1, 0, 2]);
 });

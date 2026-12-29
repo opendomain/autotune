@@ -32,6 +32,9 @@ With **Count-in** on, three beeps and a countdown come before the take. Partway 
 While you record, the pitch graph draws your voice in white over the notes of the vocal track, and says when
 you are flat or sharp. Octaves do not matter.
 
+After a take, **Re-sing line** records only the line at the playhead (shaded in the graph), after a count-in, and
+stops by itself. **Undo re-sing** brings back the line from before.
+
 **Key** (6 semitones either way) and **Speed** (50 to 150%) change the whole song before you sing, so that it
 fits your voice. Drums keep their key. A take belongs to the key and speed it was sung in.
 

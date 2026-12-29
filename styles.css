@@ -37,6 +37,7 @@ rotary-knob.red { --cap: #ff6b6b; }
 .small .dial::after { height: 11px; }
 .mic, #mic-live { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .mic { margin-bottom: 10px; }
+.redo { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 #mic-test[aria-pressed="true"] { background: #23704e; }
 #mic-level { width: 180px; height: 14px; }
 #mic-note { min-width: 110px; font: 13px ui-monospace, monospace; }

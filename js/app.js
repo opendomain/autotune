@@ -1,5 +1,5 @@
 import './knob.js';
-import { HOP, analyze } from './dsp.js';
+import { HOP, analyze, splice } from './dsp.js';
 import { Engine, monoBuffer } from './engine.js';
 import { encodeWav } from './wav.js';
 import { transform } from './keyspeed.js';
@@ -35,6 +35,9 @@ let starting = false;
 let key = 0;          // semitones that the song is moved
 let speed = 1;
 let transforming = false;
+let guideLines = [];  // the sung lines of the vocal track, { start, end }
+let redo = null;      // the line that is being sung again
+let previous = null;  // the take from before the last re-sung line
 
 // ---- Worker ----
 const worker = new Worker(new URL('./dsp-worker.js', import.meta.url), { type: 'module' });
@@ -64,16 +67,19 @@ function mono({ length, numberOfChannels }, buffer) {
 
 async function analyzeGuide() {
   guidePitch = null;
+  guideLines = [];
   if (guide < 0) return;
   const id = loadId;
   const { buffer } = tracks[guide];
   const samples = mono(buffer, buffer);
-  const { f0 } = await ask({ type: 'guide', samples, sampleRate: buffer.sampleRate }, [samples.buffer]);
-  if (id === loadId) guidePitch = f0;
+  const found = await ask({ type: 'guide', samples, sampleRate: buffer.sampleRate }, [samples.buffer]);
+  if (id !== loadId) return;
+  guidePitch = found.f0;
+  guideLines = found.lines;
 }
 
 /** Applies the knobs to the take, shortly after the last change. */
-function reprocess() {
+function reprocess(note = '') {
   if (!take || guide < 0) return;
   busy = true;
   updateControls();
@@ -97,8 +103,9 @@ function reprocess() {
       live = null; // the result has the whole line
       if (engine.playing && !engine.recording) start();
       const moved = shifts.filter(s => s.shift).length;
-      say(shifts.length ? `Ready. ${shifts.length} phrases sung, timing differs in ${moved}.`
-        : 'Your take is silent. Check which microphone the browser uses.');
+      const summary = shifts.length ? `Ready. ${shifts.length} phrases sung, timing differs in ${moved}.`
+        : 'Your take is silent. Check which microphone the browser uses.';
+      say(note ? `${summary} ${note}` : summary);
     } catch (error) {
       console.error(error);
       if (number === jobNumber) say(`Could not process the take: ${error.message}`);
@@ -134,11 +141,15 @@ function setMode(next) {
   updateControls();
 }
 
-async function record() {
+/** The line at the playhead, or else the next one. */
+const lineAt = position => guideLines.find(line => line.end > position + 0.2) ?? null;
+
+/** Records a new take from the playhead, or with a line, only that line again. */
+async function record(line = null) {
   if (engine.recording) return finish();
   if (starting) return;
   if (guide < 0) return say('First choose the vocal track that you want to sing: "Sing this" on its row.');
-  if (unsaved && !confirm('Replace your take? It was not exported.')) return;
+  if (!line && unsaved && !confirm('Replace your take? It was not exported.')) return;
   const id = loadId;
   starting = true;
   endTest(false); // recording uses the same microphone
@@ -151,14 +162,16 @@ async function record() {
     if (!localStorage.getItem(SETTINGS) && engine.reportedLatency > 0.02) {
       knobs.latency.value = engine.reportedLatency * 1000;
     }
-    if (engine.position >= engine.duration - 0.5) engine.seek(0);
+    if (line) engine.seek(line.start);
+    else if (engine.position >= engine.duration - 0.5) engine.seek(0);
+    redo = line && { ...line, latency: knobs.latency.value / 1000 };
     jobNumber++; // drop work on the old take
     clearTimeout(jobTimer);
     busy = false;
     live = new Float32Array(Math.ceil(engine.duration / HOP));
     lastLive = null;
     engine.record(parts(mode, true), $('#monitor').checked, $('#count-in').checked ? 3 : 0, knobs.reverb.value / 100);
-    say('Recording. Sing! Press Stop when you are done.');
+    say(line ? 'Sing the line. Recording stops by itself.' : 'Recording. Sing! Press Stop when you are done.');
   } catch (error) {
     console.error(error);
     say(`Could not record: ${error.name === 'NotAllowedError' ? 'allow the microphone for this page.' : error.message}`);
@@ -172,18 +185,44 @@ async function finish() {
   const id = loadId;
   const recorded = await engine.finish();
   if (!recorded || id !== loadId) return;
+  if (redo) return finishLine(recorded);
   engine.seek(recorded.origin);
   if (recorded.start + recorded.samples.length / recorded.sampleRate - recorded.origin < 0.5) {
     live = null;
     say('That take was too short, and was not kept.');
   } else {
     take = recorded;
-    result = null;
+    result = previous = null;
     unsaved = true;
     mode = 'tuned';
     reprocess();
   }
   updateControls();
+}
+
+function finishLine(recorded) {
+  const { start, end, latency } = redo;
+  redo = live = null;
+  engine.seek(start);
+  const until = recorded.start + recorded.samples.length / recorded.sampleRate;
+  let note = 'Stopped before the end of the line, so the old one is kept.';
+  if (until >= end + latency - 0.05) {
+    note = 'The line was replaced.';
+    previous = take;
+    take = splice(take, recorded, start + latency, end + latency);
+    unsaved = true;
+    mode = 'tuned';
+  }
+  reprocess(note); // also when kept: recording may have dropped work that was not finished
+  updateControls();
+}
+
+function undoLine() {
+  if (!previous) return;
+  take = previous;
+  previous = null;
+  unsaved = true;
+  reprocess();
 }
 
 function stop() {
@@ -309,7 +348,7 @@ async function applyKeySpeed() {
     engine.seek(songSeconds / speed);
     jobNumber++;
     clearTimeout(jobTimer);
-    take = result = live = guidePitch = null;
+    take = result = live = guidePitch = redo = previous = null;
     unsaved = busy = false;
     mode = 'original';
     say('Ready.');
@@ -495,6 +534,11 @@ function drawPitch(position) {
       if (hz) g.fillRect(x, y(nearGuide ? inOctaveOf(hz, guidePitch?.[f]) : hz) - size / 2, 2.5, size);
     }
   };
+  const chosen = redo ?? (result && lineAt(position));
+  if (chosen) { // the line that Re-sing line is about
+    g.fillStyle = '#4cc38a26';
+    g.fillRect((chosen.start - from) / 8 * width, 0, (chosen.end - chosen.start) / 8 * width, height);
+  }
   line(guidePitch, '#e0b341', false, 9); // wide, to stay visible behind your voice
   if (live) line(live, '#fff', true);
   else {
@@ -561,7 +605,8 @@ function unload() {
   tracks = [];
   guide = -1;
   mode = 'original';
-  take = result = guidePitch = live = null;
+  take = result = guidePitch = live = redo = previous = null;
+  guideLines = [];
   unsaved = busy = transforming = false;
   [key, speed] = [0, 1];
   setSliders(key, speed);
@@ -639,6 +684,16 @@ function updateControls() {
   for (const id of ['#export-raw', '#export-adjusted', '#export-mix']) $(id).disabled = !result || busy || recording || transforming;
 }
 
+/** Says on the button which line it is about. */
+function showLine(position) {
+  const chosen = redo ?? (take && lineAt(position));
+  const text = chosen ? `Re-sing line ${clock(chosen.start)} – ${clock(chosen.end)}` : 'Re-sing line';
+  const button = $('#redo-line');
+  if (button.textContent !== text) button.textContent = text;
+  button.disabled = !chosen || !result || busy || engine.recording || starting || transforming;
+  $('#undo-line').disabled = !previous || busy || engine.recording || starting || transforming;
+}
+
 function frame(now) {
   if (engine.playing && engine.position >= engine.duration) {
     if (engine.recording) finish();
@@ -651,6 +706,9 @@ function frame(now) {
   trackLive(position);
   drawPitch(position);
   drawTest(now);
+  showLine(position);
+  // A line that is sung again ends by itself, a moment after its last sound has arrived.
+  if (redo && engine.recording && !engine.countdown && position >= redo.end + redo.latency + 0.15) finish();
   requestAnimationFrame(frame);
 }
 
@@ -677,7 +735,9 @@ async function main() {
   }
   $('#play').addEventListener('click', togglePlay);
   $('#stop').addEventListener('click', stop);
-  $('#record').addEventListener('click', record);
+  $('#record').addEventListener('click', () => record());
+  $('#redo-line').addEventListener('click', () => record(lineAt(engine.position)));
+  $('#undo-line').addEventListener('click', undoLine);
   $('#mic-test').addEventListener('click', testMic);
   for (const slider of [$('#key'), $('#speed')]) {
     slider.addEventListener('input', showKeySpeed);

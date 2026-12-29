@@ -1,4 +1,4 @@
-import { analyze, place, process } from './dsp.js';
+import { analyze, lines, place, process } from './dsp.js';
 
 let guide = null; // analysis of the vocal track, which is slow enough to keep
 
@@ -7,7 +7,7 @@ onmessage = ({ data }) => {
   try {
     if (type === 'guide') {
       guide = analyze(data.samples, data.sampleRate);
-      postMessage({ id, result: { f0: guide.f0 } });
+      postMessage({ id, result: { f0: guide.f0, lines: lines(guide.rms) } });
       return;
     }
     const { take, sampleRate, start, length, amounts } = data;
