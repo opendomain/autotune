@@ -43,9 +43,25 @@ let previous = null;  // the take from before the last re-sung line
 const kind = () => tracks[guide]?.kind ?? 'voice';
 
 /** Shows the controls and words that fit what is being replaced. */
+// A type that you chose yourself is kept in this browser, in place of the guess from the name.
+const typeKey = (songId, name) => `autotune-type:${songId}:${name}`;
+function rememberedType(songId, name) {
+  try {
+    const type = localStorage.getItem(typeKey(songId, name));
+    if (Object.hasOwn(TYPES, type)) return type;
+  } catch { /* storage is blocked: guess */ }
+  return guessType(name);
+}
+function rememberType(songId, track) {
+  try { localStorage.setItem(typeKey(songId, track.name), track.kind); } catch { /* kept for this visit only */ }
+}
 function showKind() {
   const type = kind();
   const voice = type === 'voice';
+  const choice = new Option(tracks.length ? 'Choose a track…' : 'Loading…', '');
+  choice.disabled = true;
+  $('#track').replaceChildren(choice, ...tracks.map((t, i) => new Option(t.name, i)));
+  $('#track').value = guide < 0 ? '' : String(guide);
   $('#kind').value = type;
   knobs.tune.hidden = !TYPES[type].pitched;
   $('.legend').hidden = !TYPES[type].pitched;
@@ -743,14 +759,14 @@ async function selectSong(next) {
     const saved = await takes.get(next.id).catch(console.error);
     if (id !== loadId) return;
     engine.duration = Math.max(...buffers.map(b => b.duration));
-    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, original: buffer, kind: guessType(next.tracks[i].name), fader: 0, pan: 0, mute: false, solo: false }));
+    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, original: buffer, kind: rememberedType(next.id, next.tracks[i].name), fader: 0, pan: 0, mute: false, solo: false }));
     tracks.forEach(buildLane);
     const vocal = tracks.findIndex(t => VOCAL.test(t.name));
     if (saved && await restore(saved, vocal)) return;
     if (id !== loadId) return;
-    say(vocal < 0 ? 'No track is named as a vocal. Choose a track with "Replace".'
-      : `Ready. You will sing "${tracks[vocal].name}". To play another part, press "Replace" on its row.`);
-    if (vocal < 0) arrangeLanes();
+    say(vocal < 0 ? 'No track is named as a vocal. Choose one in the Track menu.'
+      : `Ready. You will sing "${tracks[vocal].name}". To play another part, pick it in the Track menu.`);
+    if (vocal < 0) { arrangeLanes(); showKind(); }
     else chooseGuide(vocal);
   } catch (error) {
     console.error(error);
@@ -802,6 +818,7 @@ function updateControls() {
   const recording = engine.recording;
   $('#play').disabled = $('#stop').disabled = !ready || starting || transforming || measuring;
   $('#key').disabled = $('#speed').disabled = !ready || recording || starting || transforming;
+  $('#track').disabled = !ready || recording || starting || transforming || measuring;
   $('#kind').disabled = guide < 0 || recording || starting || transforming || measuring;
   $('#record').disabled = !ready || guide < 0 || starting || transforming || measuring;
   $('#mic-test').disabled = recording || starting || measuring;
@@ -879,9 +896,11 @@ async function main() {
   $('#delete-take').addEventListener('click', deleteTake);
   $('#mic-test').addEventListener('click', testMic);
   $('#measure').addEventListener('click', measureDelay);
+  $('#track').addEventListener('change', () => chooseGuide(Number($('#track').value)));
   $('#kind').addEventListener('change', () => {
     if (guide < 0) return;
     tracks[guide].kind = $('#kind').value;
+    rememberType(song.id, tracks[guide]);
     const was = mode;
     chooseGuide(guide);
     if (take) mode = was;

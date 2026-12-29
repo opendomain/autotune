@@ -20,7 +20,7 @@ Pages serves the root of the `main` branch, so every push to `main` redeploys th
 
 ## Use
 
-1. Open a song. Tracks named like a vocal are on top and highlighted. **Replace** chooses the one you replace.
+1. Open a song. Tracks named like a vocal are on top and highlighted. Pick the one you replace in the **Track** menu, or press **Replace** on its row. Its type is guessed from its name; a type you choose is remembered in your browser.
 2. Press **Test microphone** to allow the microphone and check that it hears you.
 3. Put on headphones, click a waveform to choose where to start, and press **Record**. Press it again to finish.
 4. Turn the knobs and compare **Original**, **My raw take** and **Tuned**.
