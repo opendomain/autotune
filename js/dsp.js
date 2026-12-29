@@ -1,5 +1,7 @@
 // The four corrections, as plain functions on mono Float32Arrays. No Web Audio, so they run in a worker and in Node.
 
+import { correction } from './targets.js';
+
 export const HOP = 0.01; // seconds between analysis frames
 
 /** What can be replaced. min and max are the pitches that are looked for, in Hz; hits are timed one by one. */
@@ -11,13 +13,18 @@ export const TYPES = {
   drums: { pitched: false, hits: true },
 };
 
-/** The likely type of a track, from its name. */
+// The first row that matches wins.
+const TOKENS = [
+  ['voice', ['vocal', 'vocals', 'vox', 'voice', 'sing', 'choir', 'chorus', 'acappella', 'acapella']],
+  ['drums', ['drum', 'drums', 'percussion', 'kick', 'snare', 'hihat', 'cymbal', 'cymbals', 'tom', 'toms']],
+  ['bass', ['bass']],
+  ['melody', ['lead', 'solo', 'melody', 'sax', 'flute', 'violin', 'trumpet', 'whistle', 'harmonica']],
+];
+
+/** The likely type of a track, from the whole words of its name. */
 export function guessType(name) {
-  if (/vocal|vox|voice|sing|choir|chorus|a ?c+ap+el+a/i.test(name)) return 'voice';
-  if (/drum|percussion|kick|snare|hi.?hat|cymbal|tom\b/i.test(name)) return 'drums';
-  if (/bass/i.test(name)) return 'bass';
-  if (/lead|solo|melody|sax|flute|violin|trumpet|whistle|harmonica/i.test(name)) return 'melody';
-  return 'chords'; // no pitch correction, which is the safe choice
+  const words = name.toLowerCase().replace(/hi[\s_-]*hat/g, 'hihat').replace(/a[\s_-]+c+ap+el+a/g, 'acappella').split(/[^a-z]+/);
+  return TOKENS.find(([, list]) => list.some(token => words.includes(token)))?.[0] ?? 'chords';
 }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -129,15 +136,33 @@ export function phraseShifts(mine, guide, maxShift = 1) {
     const sung = features(mine, from, to);
     let best = 0;
     let bestScore = 0.35; // below this the two do not look alike, and the phrase stays where it is
+    const scores = [];
     for (let shift = -reach; shift <= reach; shift++) {
       const target = features(guide, from + shift, to + shift);
       let score = 0;
       for (let i = 0; i < sung.length; i++) score += sung[i] * target[i];
       score -= 0.15 * Math.abs(shift) / reach; // of two equal matches, the nearer one
+      scores.push([shift, score]);
       if (score > bestScore) [best, bestScore] = [shift, score];
     }
-    return { start, end, shift: best };
-  });
+    // Another place, well away from the best one, that fits as well: it is not clear which is meant.
+    const rival = scores.some(([shift, score]) => Math.abs(shift - best) > 20 && score > bestScore - 0.01);
+    return { start, end, shift: best && rival ? 0 : best };
+  }).reduce(inOrder, []);
+}
+
+/** Shortens a move that would cross or overlap the part before. */
+function inOrder(done, part) {
+  const before = done.at(-1);
+  if (before) {
+    const least = before.end + before.shift - part.start;
+    if (part.shift < least) {
+      if (part.shift < 0) part.shift = Math.min(0, least);
+      if (part.shift < least) before.shift = part.start + part.shift - before.end;
+    }
+  }
+  done.push(part);
+  return done;
 }
 
 /** Where notes or hits start: the frames where the level jumps up. */
@@ -156,14 +181,14 @@ export function onsets(rms) {
 export function hitShifts(mine, guide, maxShift = 0.25) {
   const reach = Math.round(maxShift / HOP);
   const targets = onsets(guide);
-  const taken = new Set();
+  let used = -1; // hits are matched in order, each one once
   const hits = onsets(mine);
   return hits.map((hit, i) => {
     let best = null;
     for (const target of targets) {
-      if (!taken.has(target) && Math.abs(target - hit) <= reach && (best === null || Math.abs(target - hit) < Math.abs(best - hit))) best = target;
+      if (target > used && Math.abs(target - hit) <= reach && (best === null || Math.abs(target - hit) < Math.abs(best - hit))) best = target;
     }
-    if (best !== null) taken.add(best);
+    if (best !== null) used = best;
     const start = Math.max(0, hit - 2); // cut a moment before the hit, never through it
     const end = i + 1 < hits.length ? Math.max(start, hits[i + 1] - 2) : mine.length;
     return { start, end, shift: best === null ? 0 : best - hit };
@@ -190,30 +215,6 @@ export function retime(x, sampleRate, shifts, amount) {
     }
   });
   return out;
-}
-
-/** The pitch ratio of every frame that moves the singer towards the guide, whatever octave the singer is in. */
-export function correction(mine, guide, amount) {
-  const wanted = new Float32Array(mine.length);
-  let last = 0;
-  for (let f = 0; f < mine.length; f++) {
-    if (!mine[f]) { last = 0; continue; }
-    let target = 0;
-    for (let k = 0; k <= 10 && !target; k++) target = guide[f - k] || guide[f + k] || 0;
-    if (target) {
-      let semitones = 12 * Math.log2(target / mine[f]);
-      semitones -= 12 * Math.round(semitones / 12);
-      last = semitones;
-    }
-    wanted[f] = last;
-  }
-  return wanted.map((_, f) => {
-    if (!mine[f]) return 1;
-    let sum = 0;
-    let n = 0;
-    for (let k = f - 3; k <= f + 3; k++) if (mine[k]) { sum += wanted[k]; n++; }
-    return 2 ** (amount * sum / n / 12);
-  });
 }
 
 /**
@@ -331,19 +332,22 @@ export function place(take, sampleRate, start, length) {
   return out;
 }
 
-/** All corrections in order: timing, pitch, loudness. amounts are 0..1. */
-export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0 }, type = 'voice') {
+/**
+ * All corrections in order: timing, pitch, loudness. amounts are 0..1; tuning is as in correction().
+ * guide is null when there is nothing to compare with, and then only a scale or edited notes can correct.
+ */
+export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0 }, type = 'voice', tuning = {}) {
   const { pitched, hits } = TYPES[type];
   if (!pitched) tune = 0;
   const before = analyze(voice, sampleRate, type);
-  const shifts = (hits ? hitShifts : phraseShifts)(before.rms, guide.rms);
+  const shifts = guide ? (hits ? hitShifts : phraseShifts)(before.rms, guide.rms) : [];
   let out = retime(voice, sampleRate, shifts, timing);
   const timed = timing ? analyze(out, sampleRate, type) : before;
-  const ratios = correction(timed.f0, guide.f0, tune);
-  if (tune) out = shiftPitch(out, sampleRate, timed.f0, ratios);
-  out = matchLoudness(out, sampleRate, timed.rms, guide.rms, loud);
+  const { ratios, target } = correction(timed.f0, guide?.f0, tune, tuning);
+  if (tune && ratios.some(r => Math.abs(r - 1) > 1e-4)) out = shiftPitch(out, sampleRate, timed.f0, ratios);
+  if (guide) out = matchLoudness(out, sampleRate, timed.rms, guide.rms, loud);
   const pitch = timed.f0.map((f, i) => f * ratios[i]);
-  return { out, shifts, pitch: { raw: before.f0, tuned: pitch } };
+  return { out, shifts, pitch: { raw: before.f0, tuned: pitch, target } };
 }
 
 /** The sung lines of the vocal track, as { start, end } in seconds: phrases with only short breaths between them. */
