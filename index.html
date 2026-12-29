@@ -30,6 +30,10 @@
         <button data-mode="tuned" title="Hear your recording with the knobs applied">Tuned</button>
       </span>
     </header>
+    <div id="key-speed">
+      <label title="Higher or lower, to fit your voice. Drums stay as they are. Double-click for 0">Key <input id="key" type="range" min="-6" max="6" step="1" value="0"> <output id="key-value">0 semitones</output></label>
+      <label title="Slower or faster, at the same pitch. Double-click for 100%">Speed <input id="speed" type="range" min="50" max="150" step="5" value="100"> <output id="speed-value">100%</output></label>
+    </div>
     <p id="status" role="status"></p>
 
     <section id="studio" aria-label="Your voice">

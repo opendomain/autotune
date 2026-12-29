@@ -20,6 +20,10 @@ header, .exports, .knobs, .modes { display: flex; flex-wrap: wrap; gap: 8px; ali
 #record { border-color: #b33a3a; color: #ff8080; }
 #record[aria-pressed="true"] { background: #b33a3a; color: white; }
 #time { font: 20px ui-monospace, monospace; color: var(--accent); }
+#key-speed { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 10px; }
+#key-speed label { display: flex; align-items: center; gap: 8px; }
+#key-speed input { width: 160px; accent-color: var(--accent); }
+#key-speed output { min-width: 90px; color: #9aa0a8; }
 #status { min-height: 1.4em; }
 #studio { background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; padding: 12px; }
 .knobs { gap: 8px 28px; margin-bottom: 10px; }

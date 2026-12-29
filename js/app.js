@@ -2,6 +2,7 @@ import './knob.js';
 import { HOP, analyze } from './dsp.js';
 import { Engine, monoBuffer } from './engine.js';
 import { encodeWav } from './wav.js';
+import { transform } from './keyspeed.js';
 import { onDrop } from './drop.js';
 import { localSongs } from './store.js';
 
@@ -14,6 +15,7 @@ const VOCAL = /vocal|vox|voice|sing|choir|chorus|a ?c+ap+el+a/i;
 const engine = new Engine();
 const knobs = Object.fromEntries([...document.querySelectorAll('rotary-knob')].map(k => [k.dataset.key, k]));
 const SETTINGS = 'autotune-knobs';
+const DRUMS = /drum|percussion/i; // drums keep their sound when the key changes
 
 let library = [];
 let song = null;
@@ -30,6 +32,9 @@ let jobNumber = 0;
 let busy = false;     // the result does not match the knobs yet
 let live = null;      // pitch of the take while it is sung, one value per frame of the song
 let starting = false;
+let key = 0;          // semitones that the song is moved
+let speed = 1;
+let transforming = false;
 
 // ---- Worker ----
 const worker = new Worker(new URL('./dsp-worker.js', import.meta.url), { type: 'module' });
@@ -187,6 +192,7 @@ function stop() {
 }
 
 function togglePlay() {
+  if (transforming) return;
   if (engine.recording) return finish();
   if (engine.playing) return engine.pause();
   if (engine.position >= engine.duration) engine.seek(0);
@@ -251,10 +257,78 @@ function drawTest(now) {
   $('#mic-note').textContent = hz ? `${noteName(hz)} ${Math.round(hz)} Hz` : '';
 }
 
+// ---- Key and speed ----
+const keyText = value => `${value > 0 ? '+' : ''}${value}`;
+
+function showKeySpeed() {
+  $('#key-value').textContent = `${keyText(Number($('#key').value))} semitones`;
+  $('#speed-value').textContent = `${$('#speed').value}%`;
+}
+
+function setSliders(nextKey, nextSpeed) {
+  $('#key').value = nextKey;
+  $('#speed').value = Math.round(nextSpeed * 100);
+  showKeySpeed();
+}
+
+/** Makes all tracks again in the chosen key and speed. A take belongs to the old ones, so it is removed. */
+async function applyKeySpeed() {
+  const nextKey = Number($('#key').value);
+  const nextSpeed = Number($('#speed').value) / 100;
+  showKeySpeed();
+  if (nextKey === key && nextSpeed === speed) return;
+  if (take && !confirm('Change key or speed? Your take was sung with the old ones, and will be removed.')) {
+    return setSliders(key, speed);
+  }
+  const id = loadId;
+  engine.pause();
+  const songSeconds = engine.position * speed;
+  transforming = true;
+  updateControls();
+  try {
+    // Several tracks at once, one for each spare core, but no more than 4 to limit memory.
+    const list = tracks;
+    const made = [];
+    let started = 0;
+    let done = 0;
+    const makeNext = async () => {
+      while (started < list.length && id === loadId) {
+        const i = started++;
+        const t = list[i];
+        made[i] = await transform(t.original, nextSpeed, DRUMS.test(t.name) ? 0 : nextKey);
+        if (id === loadId) say(`Changing key and speed: ${++done} of ${list.length} tracks…`);
+      }
+    };
+    say(`Changing key and speed: 0 of ${list.length} tracks…`);
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) }, makeNext));
+    if (id !== loadId) return;
+    [key, speed] = [nextKey, nextSpeed];
+    tracks.forEach((t, i) => { t.buffer = made[i]; });
+    engine.duration = Math.max(...made.map(b => b.duration));
+    engine.seek(songSeconds / speed);
+    jobNumber++;
+    clearTimeout(jobTimer);
+    take = result = live = guidePitch = null;
+    unsaved = busy = false;
+    mode = 'original';
+    say('Ready.');
+    if (guide >= 0) chooseGuide(guide);
+    else arrangeLanes();
+  } catch (error) {
+    console.error(error);
+    if (id !== loadId) return;
+    setSliders(key, speed);
+    say(`Could not change key or speed: ${error.message}`);
+  }
+  transforming = false;
+  updateControls();
+}
+
 // ---- Export ----
 async function exportWav(kind) {
   const names = { raw: 'my recording', adjusted: 'adjusted vocal', mix: 'full mix' };
-  const title = `${song.title} - ${names[kind]}`.replace(/[\\/:*?"<>|]/g, '_');
+  const changes = [key && `key ${keyText(key)}`, speed !== 1 && `${Math.round(speed * 100)}%`].filter(Boolean);
+  const title = `${song.title}${changes.length ? ` (${changes.join(', ')})` : ''} - ${names[kind]}`.replace(/[\\/:*?"<>|]/g, '_');
   say('Exporting…');
   try {
     let buffer = result.voice;
@@ -487,7 +561,9 @@ function unload() {
   guide = -1;
   mode = 'original';
   take = result = guidePitch = live = null;
-  unsaved = busy = false;
+  unsaved = busy = transforming = false;
+  [key, speed] = [0, 1];
+  setSliders(key, speed);
   $('#lanes').replaceChildren();
   updateControls();
 }
@@ -515,7 +591,7 @@ async function selectSong(next) {
       buffers.push(buffer);
     }
     engine.duration = Math.max(...buffers.map(b => b.duration));
-    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, fader: 0, pan: 0, mute: false, solo: false }));
+    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, original: buffer, fader: 0, pan: 0, mute: false, solo: false }));
     tracks.forEach(buildLane);
     const vocal = tracks.findIndex(t => VOCAL.test(t.name));
     say(vocal < 0 ? 'No track is named as a vocal. Choose it with "Sing this".'
@@ -548,8 +624,9 @@ async function importSong(files, suggestion = 'My song') {
 function updateControls() {
   const ready = tracks.length > 0;
   const recording = engine.recording;
-  $('#play').disabled = $('#stop').disabled = !ready || starting;
-  $('#record').disabled = !ready || guide < 0 || starting;
+  $('#play').disabled = $('#stop').disabled = !ready || starting || transforming;
+  $('#key').disabled = $('#speed').disabled = !ready || recording || starting || transforming;
+  $('#record').disabled = !ready || guide < 0 || starting || transforming;
   $('#mic-test').disabled = recording || starting;
   $('#record').textContent = recording ? '■ Finish take' : '● Record';
   $('#record').setAttribute('aria-pressed', String(recording));
@@ -557,8 +634,8 @@ function updateControls() {
     button.disabled = !ready || recording || (button.dataset.mode !== 'original' && !result);
     button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   }
-  for (const radio of document.querySelectorAll('[name="guide"]')) radio.disabled = recording || starting;
-  for (const id of ['#export-raw', '#export-adjusted', '#export-mix']) $(id).disabled = !result || busy || recording;
+  for (const radio of document.querySelectorAll('[name="guide"]')) radio.disabled = recording || starting || transforming;
+  for (const id of ['#export-raw', '#export-adjusted', '#export-mix']) $(id).disabled = !result || busy || recording || transforming;
 }
 
 function frame(now) {
@@ -598,6 +675,11 @@ async function main() {
   $('#stop').addEventListener('click', stop);
   $('#record').addEventListener('click', record);
   $('#mic-test').addEventListener('click', testMic);
+  for (const slider of [$('#key'), $('#speed')]) {
+    slider.addEventListener('input', showKeySpeed);
+    slider.addEventListener('change', applyKeySpeed); // on release, because all tracks are made again
+    slider.addEventListener('dblclick', () => { slider.value = slider.defaultValue; showKeySpeed(); applyKeySpeed(); });
+  }
   for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => setMode(button.dataset.mode));
   for (const kind of ['raw', 'adjusted', 'mix']) $(`#export-${kind}`).addEventListener('click', () => exportWav(kind));
   $('#files').addEventListener('change', async e => {
