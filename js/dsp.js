@@ -422,9 +422,15 @@ export function findDelay(recording, sampleRate, times, maxDelay = 0.8) {
     }
     if (best > 0.25) found.push((at - from) / sampleRate);
   }
-  if (found.length < 4) return null;
-  const middle = median(found);
-  return found.filter(d => Math.abs(d - middle) < 0.012).length >= 4 ? middle : null;
+  // At least four that lie within 20 ms of each other.
+  const sorted = [...found].sort((x, y) => x - y);
+  let group = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const close = sorted.slice(i).filter(d => d - sorted[i] <= 0.02);
+    if (close.length > group.length) group = close;
+  }
+  if (group.length < 4) return null;
+  return group.length % 2 ? group[group.length >> 1] : (group[group.length / 2 - 1] + group[group.length / 2]) / 2;
 }
 
 /** For parts without clear lines: pieces of 8 seconds, to record again. */

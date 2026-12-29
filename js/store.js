@@ -11,7 +11,7 @@ function db(name, store) {
 }
 
 /** One store per database, so that a new one never has to wait for older open tabs. */
-function storeIn(name, store) {
+export function storeIn(name, store) {
   async function tx(mode, operation) {
     const transaction = (await db(name, store)).transaction(store, mode);
     const request = operation(transaction.objectStore(store));
