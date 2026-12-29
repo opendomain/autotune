@@ -119,8 +119,9 @@ function parts(what = mode, recording = false) {
   });
   if (!recording && result) {
     const voice = dbToGain(knobs.voice.value);
-    if (what === 'raw') list.push({ key: 'raw', buffer: result.voice, gain: voice });
-    if (what === 'tuned') list.push({ key: 'tuned', buffer: result.out, gain: voice * (1 - harmony) });
+    const reverb = knobs.reverb.value / 100;
+    if (what === 'raw') list.push({ key: 'raw', buffer: result.voice, gain: voice, reverb });
+    if (what === 'tuned') list.push({ key: 'tuned', buffer: result.out, gain: voice * (1 - harmony), reverb });
   }
   return list;
 }
@@ -156,7 +157,7 @@ async function record() {
     busy = false;
     live = new Float32Array(Math.ceil(engine.duration / HOP));
     lastLive = null;
-    engine.record(parts(mode, true), $('#monitor').checked, $('#count-in').checked ? 3 : 0);
+    engine.record(parts(mode, true), $('#monitor').checked, $('#count-in').checked ? 3 : 0, knobs.reverb.value / 100);
     say('Recording. Sing! Press Stop when you are done.');
   } catch (error) {
     console.error(error);
@@ -668,7 +669,10 @@ async function main() {
       } catch { /* not remembered */ }
       if (['tune', 'loud', 'timing', 'latency'].includes(key)) {
         if (!engine.recording) reprocess();
-      } else engine.update(parts(mode, engine.recording));
+      } else {
+        engine.update(parts(mode, engine.recording));
+        engine.setMonitorReverb(knobs.reverb.value / 100);
+      }
     });
   }
   $('#play').addEventListener('click', togglePlay);

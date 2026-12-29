@@ -42,6 +42,7 @@ fits your voice. Drums keep their key. A take belongs to the key and speed it wa
 | TIMING | Moves your phrases later if you were early and earlier if you were late (at most 1 s) |
 | HARMONIZE | Blend of your voice (0%) and the original vocal (100%) |
 | MY VOICE | Volume of your voice in the mix |
+| REVERB | Room echo on your voice, also in Hear myself. The My recording export stays dry |
 | GUIDE | Original vocal in your ears while recording, 0% by default |
 | MIC DELAY | Delay of microphone and speakers, which is taken off your recording |
 

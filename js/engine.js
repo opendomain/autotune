@@ -3,14 +3,49 @@
 const RAMP = 0.015;
 const PICKUP = 0.5; // seconds kept from before the end of a count-in, for a singer who starts early
 
-/** Connects the parts to the output. The same for playback and for export, so both sound alike. */
+const REVERB_SECONDS = 2;
+
+/** A synthetic room: noise that fades by 60 dB and gets duller. The same every time, so exports match playback. */
+function roomImpulse(ctx) {
+  const { sampleRate } = ctx;
+  const room = new AudioBuffer({ length: REVERB_SECONDS * sampleRate, numberOfChannels: 2, sampleRate });
+  let seed = 1;
+  const noise = () => { seed = seed * 16807 % 2147483647; return seed / 1073741823 - 1; };
+  for (let c = 0; c < 2; c++) {
+    const samples = room.getChannelData(c);
+    let smooth = 0;
+    for (let i = Math.round(0.012 * sampleRate); i < samples.length; i++) { // 12 ms before the first echo
+      const t = i / samples.length;
+      smooth += (0.08 + 0.6 * (1 - t) ** 3) * (noise() - smooth);
+      samples[i] = smooth * 10 ** (-3 * t);
+    }
+  }
+  return room;
+}
+
+/** Returns the input of a room reverb that sounds into output. */
+function reverbInto(ctx, output) {
+  const input = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 180 }); // keeps it clear
+  const room = new ConvolverNode(ctx, { buffer: roomImpulse(ctx) });
+  input.connect(room).connect(output);
+  return { input, room };
+}
+
+/** How much goes to the reverb, for an amount of 0 to 1. Finer control of small amounts. */
+const sendGain = amount => 2.5 * amount ** 2;
+
+/**
+ * Connects the parts to the output. The same for playback and for export, so both sound alike.
+ * A part with a reverb (0 to 1) also sounds in the room.
+ */
 function graph(ctx, parts, limit = true) {
   let output = ctx.destination;
   if (limit) {
     output = new DynamicsCompressorNode(ctx, { threshold: -1, knee: 0, ratio: 20, attack: 0.003, release: 0.1 });
     output.connect(ctx.destination);
   }
-  return new Map(parts.map(({ key, buffer, gain, pan }) => {
+  let room;
+  return new Map(parts.map(({ key, buffer, gain, pan, reverb }) => {
     const source = new AudioBufferSourceNode(ctx, { buffer });
     const level = new GainNode(ctx, { gain });
     // A part without pan goes straight to both sides: a panner would lower a mono voice by 3 dB.
@@ -18,7 +53,13 @@ function graph(ctx, parts, limit = true) {
     source.connect(level);
     if (panner) level.connect(panner).connect(output);
     else level.connect(output);
-    return [key, { source, level, panner }];
+    let send = null;
+    if (reverb !== undefined) {
+      room ??= reverbInto(ctx, output);
+      send = new GainNode(ctx, { gain: sendGain(reverb) });
+      level.connect(send).connect(room.input);
+    }
+    return [key, { source, level, panner, send }];
   }));
 }
 
@@ -72,10 +113,11 @@ export class Engine {
 
   /** New levels for what is playing. */
   update(parts) {
-    for (const { key, gain, pan } of parts) {
+    for (const { key, gain, pan, reverb } of parts) {
       const node = this.#nodes.get(key);
       node?.level.gain.setTargetAtTime(gain, this.ctx.currentTime, RAMP);
       node?.panner?.pan.setTargetAtTime(pan, this.ctx.currentTime, RAMP);
+      node?.send?.gain.setTargetAtTime(sendGain(reverb), this.ctx.currentTime, RAMP);
     }
   }
 
@@ -131,6 +173,10 @@ export class Engine {
     return (this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0) + input;
   }
 
+  setMonitorReverb(amount) {
+    this.#take?.send?.gain.setTargetAtTime(sendGain(amount), this.ctx.currentTime, RAMP);
+  }
+
   /** Seconds until the singer is to start, or 0. */
   get countdown() {
     return this.#take ? Math.max(0, this.#take.goAt - this.ctx.currentTime) : 0;
@@ -149,7 +195,7 @@ export class Engine {
    * Records from the playhead. A count-in of some seconds gives one beep each second, and the music starts that much
    * before the playhead, as far as the song goes back.
    */
-  record(parts, monitor, countIn = 0) {
+  record(parts, monitor, countIn = 0, reverb = 0) {
     const node = new AudioWorkletNode(this.ctx, 'recorder', {
       numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
     });
@@ -170,7 +216,12 @@ export class Engine {
     this.#mic.source.connect(node);
     take.analyser = new AnalyserNode(this.ctx, { fftSize: 4096 }); // for the live pitch line
     this.#mic.source.connect(take.analyser);
-    if (monitor) this.#mic.source.connect(this.ctx.destination);
+    if (monitor) { // the reverb is only in your ears; the recording stays dry
+      this.#mic.source.connect(this.ctx.destination);
+      take.room = reverbInto(this.ctx, this.ctx.destination);
+      take.send = new GainNode(this.ctx, { gain: sendGain(reverb) });
+      this.#mic.source.connect(take.send).connect(take.room.input);
+    }
     this.#take = take;
   }
 
@@ -189,6 +240,7 @@ export class Engine {
     take.node.port.postMessage('stop');
     await take.done;
     this.#mic.source.disconnect();
+    take.room?.room.disconnect();
     const samples = new Float32Array(take.chunks.reduce((n, c) => n + c.length, 0));
     let at = 0;
     for (const chunk of take.chunks) { samples.set(chunk, at); at += chunk.length; }
@@ -206,7 +258,8 @@ export class Engine {
 
   async render(parts, limit) {
     const { sampleRate } = this.ctx;
-    const ctx = new OfflineAudioContext(2, Math.ceil(this.duration * sampleRate), sampleRate);
+    const tail = parts.some(p => p.reverb) ? REVERB_SECONDS : 0; // so that the last echoes fade out
+    const ctx = new OfflineAudioContext(2, Math.ceil((this.duration + tail) * sampleRate), sampleRate);
     for (const { source } of graph(ctx, parts, limit).values()) source.start();
     return ctx.startRendering();
   }
