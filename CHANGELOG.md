@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0 (branch v2, not yet published)
+## 2.0 · 2026-12-29
 
 - Simple and Advanced views, karaoke view, 320 px layout, keyboard shortcuts.
 - Named takes, comping, visual editor, undo and redo; recovery of an interrupted recording.

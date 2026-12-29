@@ -311,4 +311,4 @@ update the prompt each time it changes".
 
 **Limitations** — Not built: local transcription, vocal/instrument separation (models could not be downloaded), live
 pitch-corrected monitoring, relinking omitted media, gain envelopes. These requirements stay open. No real audio
-hardware, listening, Safari, Firefox or phone test. Not published: the work is on branch `v2`.
+hardware, listening, Safari, Firefox or phone test. Published to `main` on 2026-12-29 at the user's request, before any real-device test.
