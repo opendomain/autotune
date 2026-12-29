@@ -138,3 +138,19 @@ test('A08: a harmony voice is a third up and silent in rests', () => {
   assert.ok(Math.max(...out.subarray(RATE * 1.5).map(Math.abs)) < 0.001);
   assert.ok(midiOf(440) === 69);
 });
+
+test('A05: phrases 250 ms off are brought within 20 ms', () => {
+  const notes = at => { const x = new Float32Array(RATE * 9); [[1, 0.6, 220], [3, 1.1, 262], [6, 0.8, 196]].forEach(([s, d, hz], i) => x.set(tone(hz, d), Math.round((s + at[i]) * RATE))); return x; };
+  const reference = analyze(notes([0, 0, 0]), RATE);
+  const { out } = correct(notes([0.25, -0.25, 0.25]), RATE, reference, { timing: 1 });
+  const starts = x => onsets(analyze(x, RATE).rms);
+  const errors = starts(out).map((f, i) => Math.abs(f - starts(notes([0, 0, 0]))[i]) * 10).sort((a, b) => a - b);
+  assert.ok(errors.length === 3 && errors[1] <= 20, `${errors}`);
+});
+
+test('A07: a take 7.7 dB quieter is brought within 1 dB', () => {
+  const x = join(rest(1), tone(220, 2, 0.3), rest(1));
+  const { out } = correct(x.map(v => v * 10 ** (-7.7 / 20)), RATE, analyze(x, RATE), { loud: 1 });
+  const level = v => Math.hypot(...v.subarray(RATE * 1.5, RATE * 2.5));
+  assert.ok(Math.abs(20 * Math.log10(level(out) / level(x))) < 1);
+});

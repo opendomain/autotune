@@ -67,6 +67,16 @@ function showLyrics(position) {
 }
 
 // ---- Pitch graph, 8 seconds around the playhead ----
+let merged = null;
+/** The reference, with the target of the correction where it differs (another scale, an edited note). */
+function targetLine() {
+  const chosen = recording() ? null : S.result?.pitch.target;
+  if (!chosen) return S.guidePitch;
+  if (merged?.chosen !== chosen || merged.guide !== S.guidePitch) {
+    merged = { chosen, guide: S.guidePitch, values: chosen.map((hz, f) => hz || S.guidePitch?.[f] || 0) };
+  }
+  return merged.values;
+}
 function drawPitch(canvas, position) {
   const show = pitched() || S.engine.countdown;
   canvas.hidden = !show;
@@ -76,12 +86,12 @@ function drawPitch(canvas, position) {
   const height = canvas.height = canvas.id === 'karaoke-pitch' ? 260 : 200;
   const g = canvas.getContext('2d');
   const from = position - 3;
-  const target = S.result?.pitch.target && !recording() ? S.result.pitch.target : S.guidePitch;
+  const target = targetLine();
 
   const notes = [];
   for (let f = Math.max(0, Math.round(from * 100)); f < Math.round((from + 8) * 100); f += 5) if (target?.[f]) notes.push(midiOf(target[f]));
   if (notes.length) middle += 0.08 * (notes.sort((a, b) => a - b)[notes.length >> 1] - middle);
-  const y = hz => height / 2 - (midiOf(hz) - middle) / 24 * height;
+  const y = hz => Math.max(5, Math.min(height - 5, height / 2 - (midiOf(hz) - middle) / 24 * height));
 
   g.fillStyle = '#ffffff12';
   for (let note = Math.ceil(middle - 12); note <= middle + 12; note++) g.fillRect(0, height / 2 - (note - middle) / 24 * height, width, 1);

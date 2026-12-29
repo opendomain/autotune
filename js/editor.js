@@ -76,7 +76,7 @@ export function drawEditor() {
     g.strokeStyle = '#e0b341';
     g.strokeRect((r.from + r.move) * px + 0.5, used + 0.5, (r.to - r.from) * px - 1, ROW - 3);
     g.fillStyle = '#fff';
-    g.fillText(`${take.name}${r.gain ? ` ${r.gain > 0 ? '+' : ''}${r.gain} dB` : ''}${r.move ? ` ${Math.round(r.move * 1000)} ms` : ''}`, (r.from + r.move) * px + 4, used + ROW - 8);
+    g.fillText(`${take.name}${r.gain ? ` ${r.gain > 0 ? '+' : ''}${r.gain} dB` : ''}${r.move ? ` ${Math.round(r.move * 1000)} ms` : ''}`, Math.max((r.from + r.move) * px + 4, 44), used + ROW - 8);
   }
   label('Used', used);
 

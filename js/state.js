@@ -103,3 +103,13 @@ export function download(blob, name) {
   el('a', { href, download: name.replace(/[\\/:*?"<>|]/g, '_') }).click();
   setTimeout(() => URL.revokeObjectURL(href), 60_000);
 }
+
+// What could not be saved stays on screen until it is saved; the status line is soon overwritten.
+const unsaved = new Map();
+export function warnUnsaved(what, message) {
+  if (message) unsaved.set(what, message);
+  else unsaved.delete(what);
+  const line = $('#save-warning');
+  line.textContent = [...unsaved.values()].join(' ');
+  line.hidden = !unsaved.size;
+}

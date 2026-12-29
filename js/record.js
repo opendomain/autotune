@@ -113,6 +113,7 @@ export async function finish(lost = false) {
   const recorded = await S.engine.finish();
   if (!recorded || id !== S.loadId) return;
   const redo = S.redo;
+  let stored = true;
   S.redo = null;
   const gaps = recorded.gaps > 0.001 ? ` ${Math.round(recorded.gaps * 1000)} ms of audio was lost.` : '';
   const seconds = recorded.samples.length / recorded.sampleRate;
@@ -129,13 +130,14 @@ export async function finish(lost = false) {
     const take = newTake({ samples: recorded.samples, sampleRate: recorded.sampleRate, start: recorded.start });
     if (redo) {
       // Only the line goes into the arrangement; the rest of what was there stays.
-      await addTake(take, { use: false });
+      stored = await addTake(take, { use: false });
       S.mode = 'tuned';
       editRegions(overlay(regions(), { take: take.id, from: redo.start, to: redo.end }), `The line was replaced.${gaps}`);
-    } else await addTake(take, { note: gaps.trim() });
+    } else stored = await addTake(take, { note: gaps.trim() });
     save();
   }
-  await clearChunks(S.song.id);
+  // A take that could not be saved keeps its pieces, so that it can still be recovered.
+  if (stored) await clearChunks(S.song.id);
   update();
 }
 

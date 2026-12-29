@@ -1,6 +1,6 @@
 // The page: songs, tracks, the part that is replaced, key and speed, and the transport.
 import './knob.js';
-import { S, $, say, el, clock, OWN, own, hasPart, partName, kind, pitched, recording, working, choose, rememberedType, rememberType, compKey, matching, regions, toSource } from './state.js';
+import { S, $, say, el, clock, OWN, own, hasPart, partName, kind, pitched, recording, working, choose, rememberedType, rememberType, compKey, matching, regions, toSource, warnUnsaved } from './state.js';
 import { TYPES } from './dsp.js';
 import { Engine, monoBuffer } from './engine.js';
 import { transform } from './keyspeed.js';
@@ -26,9 +26,9 @@ export function save() {
   if (!S.project || !S.history) return saving;
   Object.assign(S.project, S.history.state);
   const snapshot = structuredClone(S.project);
-  saving = saving.then(() => saveProject(snapshot)).catch(error => {
+  saving = saving.then(() => saveProject(snapshot)).then(() => warnUnsaved('project'), error => {
     console.error(error);
-    say(`Could not save. Export your recording before you leave: ${error?.message ?? 'storage is full'}`);
+    warnUnsaved('project', `Your changes are not saved: ${error?.message || 'storage is full'}. Free some space, or export before you leave.`);
   });
   return saving;
 }
@@ -55,18 +55,25 @@ function undoRedo(way) {
 export async function addTake(take, { use = true, note } = {}) {
   S.takes.set(take.id, take);
   S.selected = take.id;
+  let stored = true;
   try {
     await takeStore.put(take);
     S.project.takes.push(take.id);
+    warnUnsaved(take.id);
   } catch (error) {
     console.error(error);
-    say(`Could not save the take. Export it as Dry recording before you leave: ${error?.message ?? 'storage is full'}`);
+    stored = false;
+    warnUnsaved(take.id, `${take.name} is not saved: ${error?.message || 'storage is full'}. Export it as Dry recording before you leave.`);
   }
-  if (!use) return save();
+  if (!use) {
+    save();
+    return stored;
+  }
   const at = take.start - latency();
   const region = { take: take.id, from: Math.max(0, at), to: Math.min(S.engine.duration, at + take.samples.length / take.sampleRate) };
   S.mode = 'tuned';
   editRegions(overlay(regions(), region), note);
+  return stored;
 }
 
 export const newTake = fields => ({
@@ -577,6 +584,7 @@ async function deleteTake() {
   S.history = new History({ comp: without(S.history.state.comp), notes: S.history.state.notes });
   S.selected = matching().at(-1)?.id ?? null;
   await takeStore.remove(take.id);
+  warnUnsaved(take.id);
   save();
   say('The take was deleted.');
   reprocess();

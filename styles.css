@@ -25,6 +25,7 @@ header, .exports, .knobs, .modes { display: flex; flex-wrap: wrap; gap: 8px; ali
 #key-speed input { width: 160px; accent-color: var(--accent); }
 #key-speed output { min-width: 90px; color: #9aa0a8; }
 #status { min-height: 1.4em; }
+#save-warning { color: #ff7a7a; font-weight: 600; }
 #studio { background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; padding: 12px; }
 .knobs { gap: 8px 28px; margin-bottom: 10px; }
 rotary-knob { display: flex; flex-direction: column; align-items: center; font-size: 11px; --cap: #d7d9dd; }
