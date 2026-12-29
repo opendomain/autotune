@@ -36,7 +36,7 @@ rotary-knob.red { --cap: #ff6b6b; }
 #mic-test[aria-pressed="true"] { background: #23704e; }
 #mic-level { width: 180px; height: 14px; }
 #mic-note { min-width: 110px; font: 13px ui-monospace, monospace; }
-#pitch { display: block; width: 100%; height: 140px; background: #0f1012; border-radius: 6px; }
+#pitch { display: block; width: 100%; height: 200px; background: #0f1012; border-radius: 6px; }
 .c-guide { color: var(--vocal); } .c-raw { color: #8b929c; } .c-tuned { color: var(--accent); }
 #lanes { display: grid; gap: 6px; margin-top: 12px; }
 .lane { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 10px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }

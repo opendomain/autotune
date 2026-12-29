@@ -28,6 +28,7 @@ let loadId = 0;
 let jobTimer;
 let jobNumber = 0;
 let busy = false;     // the result does not match the knobs yet
+let live = null;      // pitch of the take while it is sung, one value per frame of the song
 let starting = false;
 
 // ---- Worker ----
@@ -88,6 +89,7 @@ function reprocess() {
       if (number !== jobNumber || id !== loadId) return;
       result = { voice: monoBuffer(voice, take.sampleRate), out: monoBuffer(out, take.sampleRate), pitch };
       busy = false;
+      live = null; // the result has the whole line
       if (engine.playing && !engine.recording) start();
       const moved = shifts.filter(s => s.shift).length;
       say(shifts.length ? `Ready. ${shifts.length} phrases sung, timing differs in ${moved}.`
@@ -147,6 +149,8 @@ async function record() {
     jobNumber++; // drop work on the old take
     clearTimeout(jobTimer);
     busy = false;
+    live = new Float32Array(Math.ceil(engine.duration / HOP));
+    lastLive = null;
     engine.record(parts(mode, true), $('#monitor').checked);
     say('Recording. Sing! Press Stop when you are done.');
   } catch (error) {
@@ -164,6 +168,7 @@ async function finish() {
   if (!recorded || id !== loadId) return;
   engine.seek(recorded.start);
   if (recorded.samples.length < recorded.sampleRate / 2) {
+    live = null;
     say('That take was too short, and was not kept.');
   } else {
     take = recorded;
@@ -356,30 +361,76 @@ async function chooseGuide(i) {
 }
 
 // ---- Pitch graph, 8 seconds around the playhead ----
+const LIVE_WINDOW = 0.06; // seconds of sound that one live value is found in
+let lastLive = null;      // the frame that was filled last
+let middle = 57;          // the note in the middle of the graph, as a MIDI number
+let tuning = '';          // flat, sharp or on the note, shown while singing
+let recent = [];          // the last differences in cents, so that the text does not flicker
+
+const midiOf = hz => 69 + 12 * Math.log2(hz / 440);
+/** The same note in the octave nearest to the vocal track, to compare them. */
+const inOctaveOf = (hz, reference) => (reference ? hz * 2 ** Math.round(Math.log2(reference / hz)) : hz);
+
+/** Adds the pitch that is sung now to the live line. */
+function trackLive(position) {
+  const analyser = engine.liveAnalyser;
+  if (!analyser || !live) { tuning = ''; recent = []; return; }
+  const samples = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(samples);
+  const rate = engine.ctx.sampleRate;
+  const found = [...analyze(samples.subarray(samples.length - Math.round(LIVE_WINDOW * rate)), rate).f0]
+    .filter(Boolean).sort((a, b) => a - b);
+  const hz = found[found.length >> 1] ?? 0;
+  // The sound was sung before now: by the delay of the devices, and by half of the window.
+  const frame = Math.round((position - knobs.latency.value / 1000 - LIVE_WINDOW / 2) / HOP);
+  if (frame < 0 || frame >= live.length) return;
+  live.fill(hz, lastLive === null || frame - lastLive > 20 ? frame : Math.min(frame, lastLive + 1), frame + 1);
+  lastLive = frame;
+  const target = guidePitch?.[frame];
+  if (!hz || !target) { tuning = ''; recent = []; return; }
+  recent = [...recent.slice(-19), 1200 * Math.log2(inOctaveOf(hz, target) / target)]; // about a third of a second
+  const cents = Math.round([...recent].sort((a, b) => a - b)[recent.length >> 1] / 10) * 10;
+  tuning = Math.abs(cents) <= 30 ? 'on the note' : `${cents > 0 ? 'sharp: sing lower' : 'flat: sing higher'} (${Math.abs(cents)} cents)`;
+}
+
 function drawPitch(position) {
   const canvas = $('#pitch');
   const width = canvas.clientWidth;
   if (canvas.width !== width) canvas.width = width;
-  canvas.height = 140;
+  const height = canvas.height = 200;
   const g = canvas.getContext('2d');
   const from = position - 3;
-  const y = hz => 140 - Math.log2(hz / 65) / 4 * 140; // four octaves from C2
+
+  // Two octaves, following the notes of the vocal track, so that flat and sharp can be seen.
+  const notes = [];
+  for (let f = Math.max(0, Math.round(from / HOP)); f < Math.round((from + 8) / HOP); f += 5) {
+    if (guidePitch?.[f]) notes.push(midiOf(guidePitch[f]));
+  }
+  if (notes.length) middle += 0.08 * (notes.sort((a, b) => a - b)[notes.length >> 1] - middle);
+  const y = hz => height / 2 - (midiOf(hz) - middle) / 24 * height;
+
+  g.fillStyle = '#ffffff12';
+  for (let note = Math.ceil(middle - 12); note <= middle + 12; note++) g.fillRect(0, height / 2 - (note - middle) / 24 * height, width, 1);
+
   const line = (values, color, nearGuide, size = 3) => {
     g.fillStyle = color;
     for (let x = 0; x < width; x += 2) {
       const f = Math.round((from + x / width * 8) / HOP);
-      let hz = values?.[f];
-      if (!hz) continue;
-      // Shown in the octave of the vocal track, to compare the notes.
-      if (nearGuide && guidePitch?.[f]) hz *= 2 ** Math.round(Math.log2(guidePitch[f] / hz));
-      g.fillRect(x, y(hz) - size / 2, 2.5, size);
+      const hz = values?.[f];
+      if (hz) g.fillRect(x, y(nearGuide ? inOctaveOf(hz, guidePitch?.[f]) : hz) - size / 2, 2.5, size);
     }
   };
   line(guidePitch, '#e0b341', false, 9); // wide, to stay visible behind your voice
-  line(result?.pitch.raw, '#8b929c', true);
-  line(result?.pitch.tuned, '#4cc38a', true);
+  if (live) line(live, '#fff', true);
+  else {
+    line(result?.pitch.raw, '#8b929c', true);
+    line(result?.pitch.tuned, '#4cc38a', true);
+  }
   g.fillStyle = '#fff6';
-  g.fillRect(width * 3 / 8, 0, 1, 140);
+  g.fillRect(width * 3 / 8, 0, 1, height);
+  g.font = '14px system-ui, sans-serif';
+  g.fillStyle = tuning === 'on the note' ? '#4cc38a' : '#fff';
+  g.fillText(tuning, width * 3 / 8 + 8, 18);
 }
 
 // ---- Songs ----
@@ -428,7 +479,7 @@ function unload() {
   tracks = [];
   guide = -1;
   mode = 'original';
-  take = result = guidePitch = null;
+  take = result = guidePitch = live = null;
   unsaved = busy = false;
   $('#lanes').replaceChildren();
   updateControls();
@@ -512,6 +563,7 @@ function frame(now) {
   $('#time').textContent = `${clock(position)} / ${clock(engine.duration)}`;
   $('#play').textContent = engine.playing && !engine.recording ? 'Pause' : 'Play';
   for (const t of tracks) if (t.head) t.head.style.left = `${position / (engine.duration || 1) * 100}%`;
+  trackLive(position);
   drawPitch(position);
   drawTest(now);
   requestAnimationFrame(frame);

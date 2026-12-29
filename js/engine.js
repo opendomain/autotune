@@ -49,6 +49,11 @@ export class Engine {
     return Math.min(this.duration, this.#offset + Math.max(0, this.ctx.currentTime - this.#startedAt));
   }
 
+  /** What the microphone hears during a take, or null. */
+  get liveAnalyser() {
+    return this.#take?.analyser ?? null;
+  }
+
   get recording() {
     return Boolean(this.#take);
   }
@@ -139,6 +144,8 @@ export class Engine {
     });
     this.play(parts);
     this.#mic.source.connect(node);
+    take.analyser = new AnalyserNode(this.ctx, { fftSize: 4096 }); // for the live pitch line
+    this.#mic.source.connect(take.analyser);
     if (monitor) this.#mic.source.connect(this.ctx.destination);
     this.#take = take;
   }

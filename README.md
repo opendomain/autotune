@@ -26,6 +26,9 @@ Pages serves the root of the `main` branch, so every push to `main` redeploys th
 4. Turn the knobs and compare **Original**, **My raw take** and **Tuned**.
 5. Export your recording, the adjusted vocal or the full song mix as WAV. All start at the start of the song.
 
+While you record, the pitch graph draws your voice in white over the notes of the vocal track, and says when
+you are flat or sharp. Octaves do not matter.
+
 | Knob | What it does |
 |---|---|
 | TUNE | Moves your pitch towards the vocal track, in your own octave |
