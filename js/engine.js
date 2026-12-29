@@ -101,6 +101,24 @@ export class Engine {
     this.#mic = { stream, source: new MediaStreamAudioSourceNode(this.ctx, { mediaStream: stream }) };
   }
 
+  /** Listens to the microphone without playing it. Returns its name and an analyser of what it hears. */
+  async startTest() {
+    this.ctx.resume();
+    await this.openMic();
+    const analyser = new AnalyserNode(this.ctx, { fftSize: 4096 });
+    this.#mic.source.connect(analyser);
+    return { analyser, name: this.#mic.stream.getAudioTracks()[0].label };
+  }
+
+  /** Ends the test. With release, the microphone is given back, so the browser stops showing it as in use. */
+  stopTest(analyser, release) {
+    this.#mic.source.disconnect(analyser);
+    if (!release) return;
+    this.#mic.stream.getTracks().forEach(t => t.stop());
+    this.#mic.source.disconnect();
+    this.#mic = null;
+  }
+
   /** The delay that the browser reports, in seconds. Often less than the real one. */
   get reportedLatency() {
     const input = this.#mic?.stream.getAudioTracks()[0].getSettings().latency ?? 0;

@@ -21,15 +21,16 @@ Pages serves the root of the `main` branch, so every push to `main` redeploys th
 ## Use
 
 1. Open a song. Tracks named like a vocal are on top and highlighted. **Sing this** chooses the one you replace.
-2. Put on headphones, click a waveform to choose where to start, and press **Record**. Press it again to finish.
-3. Turn the knobs and compare **Original**, **My raw take** and **Tuned**.
-4. Export your recording, the adjusted vocal or the full song mix as WAV. All start at the start of the song.
+2. Press **Test microphone** to allow the microphone and check that it hears you.
+3. Put on headphones, click a waveform to choose where to start, and press **Record**. Press it again to finish.
+4. Turn the knobs and compare **Original**, **My raw take** and **Tuned**.
+5. Export your recording, the adjusted vocal or the full song mix as WAV. All start at the start of the song.
 
 | Knob | What it does |
 |---|---|
-| AUTO TUNE | Moves your pitch towards the vocal track, in your own octave |
-| AUTO LOUD | Moves your volume towards the vocal track (at most 18 dB) |
-| AUTO TIMING | Moves your phrases later if you were early and earlier if you were late (at most 1 s) |
+| TUNE | Moves your pitch towards the vocal track, in your own octave |
+| LOUD | Moves your volume towards the vocal track (at most 18 dB) |
+| TIMING | Moves your phrases later if you were early and earlier if you were late (at most 1 s) |
 | HARMONIZE | Blend of your voice (0%) and the original vocal (100%) |
 | MY VOICE | Volume of your voice in the mix |
 | GUIDE | Original vocal in your ears while recording, 0% by default |

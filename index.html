@@ -34,15 +34,23 @@
 
     <section id="studio" aria-label="Your voice">
       <div class="knobs">
-        <rotary-knob data-key="tune" label="AUTO TUNE" title="Moves your pitch towards the pitch of the vocal track, in your own octave. 100% is exactly on it" min="0" max="100" default="100" unit="%"></rotary-knob>
-        <rotary-knob data-key="loud" label="AUTO LOUD" title="Moves your volume towards the volume of the vocal track, phrase by phrase" min="0" max="100" default="70" unit="%" class="blue"></rotary-knob>
-        <rotary-knob data-key="timing" label="AUTO TIMING" title="Moves each of your phrases to where the vocal track sings it: later if you were early, earlier if you were late (up to 1 second)" min="0" max="100" default="100" unit="%" class="violet"></rotary-knob>
+        <rotary-knob data-key="tune" label="TUNE" title="Moves your pitch towards the pitch of the vocal track, in your own octave. 100% is exactly on it" min="0" max="100" default="100" unit="%"></rotary-knob>
+        <rotary-knob data-key="loud" label="LOUD" title="Moves your volume towards the volume of the vocal track, phrase by phrase" min="0" max="100" default="70" unit="%" class="blue"></rotary-knob>
+        <rotary-knob data-key="timing" label="TIMING" title="Moves each of your phrases to where the vocal track sings it: later if you were early, earlier if you were late (up to 1 second)" min="0" max="100" default="100" unit="%" class="violet"></rotary-knob>
         <rotary-knob data-key="harmony" label="HARMONIZE" title="Blends in the original vocal. 0% is only you, 100% is only the original" min="0" max="100" default="0" unit="%" class="red"></rotary-knob>
       </div>
       <div class="knobs small">
         <rotary-knob data-key="voice" label="MY VOICE" title="Volume of your voice in the mix" min="-24" max="12" default="0" unit="dB"></rotary-knob>
         <rotary-knob data-key="guide" label="GUIDE" title="How much of the original vocal you hear while recording. 0% leaves it out" min="0" max="100" default="0" unit="%"></rotary-knob>
         <rotary-knob data-key="latency" label="MIC DELAY" title="How late your microphone and speakers are together. Raise it if your raw take sounds behind the music. You can change it after singing" min="0" max="500" default="60" unit="ms"></rotary-knob>
+      </div>
+      <div class="mic">
+        <button id="mic-test" aria-pressed="false" title="Lets the page use the microphone, and shows what it hears. Nothing is recorded or played">Test microphone</button>
+        <span id="mic-live" hidden>
+          <meter id="mic-level" min="-60" max="0" low="-40" high="-3" optimum="-18" value="-60" aria-label="Microphone level"></meter>
+          <output id="mic-note"></output>
+        </span>
+        <span id="mic-status" class="hint" role="status"></span>
       </div>
       <label title="Only with headphones: on speakers it howls"><input type="checkbox" id="monitor"> Hear myself while recording</label>
       <p class="hint">Wear headphones, so that the microphone records only your voice. The four corrections are applied to your take after you sing; turn them at any time.</p>

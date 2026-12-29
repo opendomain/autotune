@@ -1,5 +1,5 @@
 import './knob.js';
-import { HOP } from './dsp.js';
+import { HOP, analyze } from './dsp.js';
 import { Engine, monoBuffer } from './engine.js';
 import { encodeWav } from './wav.js';
 import { onDrop } from './drop.js';
@@ -133,6 +133,7 @@ async function record() {
   if (unsaved && !confirm('Replace your take? It was not exported.')) return;
   const id = loadId;
   starting = true;
+  endTest(false); // recording uses the same microphone
   updateControls();
   try {
     engine.pause();
@@ -185,6 +186,64 @@ function togglePlay() {
   if (engine.playing) return engine.pause();
   if (engine.position >= engine.duration) engine.seek(0);
   start();
+}
+
+// ---- Microphone test ----
+let test = null; // { analyser, samples, shown } while testing
+let testStarting = false;
+
+const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+function noteName(hz) {
+  const midi = Math.round(69 + 12 * Math.log2(hz / 440));
+  return `${NOTES[midi % 12]}${Math.floor(midi / 12) - 1}`;
+}
+
+async function testMic() {
+  if (test) return endTest(true);
+  if (testStarting || engine.recording) return;
+  testStarting = true;
+  $('#mic-status').textContent = 'Allow the microphone if the browser asks.';
+  try {
+    const { analyser, name } = await engine.startTest();
+    test = { analyser, samples: new Float32Array(analyser.fftSize), shown: 0, heard: false };
+    $('#mic-status').textContent = `${name || 'Microphone'} is on. Sing or speak.`;
+  } catch (error) {
+    console.error(error);
+    $('#mic-status').textContent = {
+      NotAllowedError: 'The microphone is blocked. Allow it with the icon next to the address, then try again.',
+      NotFoundError: 'No microphone was found. Connect one, then try again.',
+      NotReadableError: 'The microphone could not be opened. Another program may be using it.',
+    }[error.name] ?? `Could not use the microphone: ${error.message}`;
+  }
+  testStarting = false;
+  showTest();
+}
+
+function endTest(release) {
+  if (!test) return;
+  engine.stopTest(test.analyser, release);
+  test = null;
+  $('#mic-status').textContent = '';
+  showTest();
+}
+
+function showTest() {
+  $('#mic-test').setAttribute('aria-pressed', String(Boolean(test)));
+  $('#mic-test').textContent = test ? 'Stop test' : 'Test microphone';
+  $('#mic-live').hidden = !test;
+}
+
+/** Shows how loud the microphone is and which note it hears, ten times a second. */
+function drawTest(now) {
+  if (!test || now - test.shown < 100) return;
+  test.shown = now;
+  test.analyser.getFloatTimeDomainData(test.samples);
+  let peak = 0;
+  for (const v of test.samples) peak = Math.max(peak, Math.abs(v));
+  $('#mic-level').value = 20 * Math.log10(peak || 1e-6);
+  const found = [...analyze(test.samples, engine.ctx.sampleRate).f0].filter(Boolean).sort((a, b) => a - b);
+  const hz = found[found.length >> 1];
+  $('#mic-note').textContent = hz ? `${noteName(hz)} ${Math.round(hz)} Hz` : '';
 }
 
 // ---- Export ----
@@ -433,6 +492,7 @@ function updateControls() {
   const recording = engine.recording;
   $('#play').disabled = $('#stop').disabled = !ready || starting;
   $('#record').disabled = !ready || guide < 0 || starting;
+  $('#mic-test').disabled = recording || starting;
   $('#record').textContent = recording ? '■ Finish take' : '● Record';
   $('#record').setAttribute('aria-pressed', String(recording));
   for (const button of document.querySelectorAll('[data-mode]')) {
@@ -443,7 +503,7 @@ function updateControls() {
   for (const id of ['#export-raw', '#export-adjusted', '#export-mix']) $(id).disabled = !result || busy || recording;
 }
 
-function frame() {
+function frame(now) {
   if (engine.playing && engine.position >= engine.duration) {
     if (engine.recording) finish();
     else engine.pause();
@@ -453,6 +513,7 @@ function frame() {
   $('#play').textContent = engine.playing && !engine.recording ? 'Pause' : 'Play';
   for (const t of tracks) if (t.head) t.head.style.left = `${position / (engine.duration || 1) * 100}%`;
   drawPitch(position);
+  drawTest(now);
   requestAnimationFrame(frame);
 }
 
@@ -477,6 +538,7 @@ async function main() {
   $('#play').addEventListener('click', togglePlay);
   $('#stop').addEventListener('click', stop);
   $('#record').addEventListener('click', record);
+  $('#mic-test').addEventListener('click', testMic);
   for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => setMode(button.dataset.mode));
   for (const kind of ['raw', 'adjusted', 'mix']) $(`#export-${kind}`).addEventListener('click', () => exportWav(kind));
   $('#files').addEventListener('change', async e => {
