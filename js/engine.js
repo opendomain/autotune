@@ -175,6 +175,20 @@ export class Engine {
     return (this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0) + input;
   }
 
+  /** Silences what you hear of yourself, at once. */
+  muteMonitor() {
+    this.#take?.dry?.gain.setValueAtTime(0, this.ctx.currentTime);
+    this.#take?.send?.gain.setValueAtTime(0, this.ctx.currentTime);
+  }
+
+  /** What the microphone is really doing, and a call when it goes away. */
+  micInfo(onLost) {
+    const track = this.#mic?.stream.getAudioTracks()[0];
+    if (!track) return null;
+    track.onended = onLost;
+    return { label: track.label, ...track.getSettings() };
+  }
+
   setMonitorReverb(amount) {
     this.#take?.send?.gain.setTargetAtTime(sendGain(amount), this.ctx.currentTime, RAMP);
   }
@@ -184,12 +198,13 @@ export class Engine {
     const node = new AudioWorkletNode(this.ctx, 'recorder', {
       numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
     });
-    const take = { node, chunks: [], first: null };
+    const take = { node, chunks: [], first: null, gaps: 0 };
     take.done = new Promise(resolve => {
       node.port.onmessage = ({ data }) => {
-        if (data.done) return resolve();
+        if (data.done) { take.gaps = data.gaps; return resolve(); }
         take.first ??= data.first;
         take.chunks.push(data.samples);
+        take.onChunk?.(data.samples, data.first);
       };
     });
     return take;
@@ -246,19 +261,23 @@ export class Engine {
    * Records from the playhead. A count-in of some seconds gives one beep each second, and the music starts that much
    * before the playhead, as far as the song goes back.
    */
-  record(parts, monitor, countIn = 0, reverb = 0) {
+  record(parts, monitor, countIn = 0, reverb = 0, onChunk) {
     const take = this.#capture();
     const origin = this.#offset;
     const lead = Math.min(countIn, origin);
     this.#offset = origin - lead;
     this.play(parts, countIn - lead + 0.1);
     Object.assign(take, { origin, countIn, goAt: this.#startedAt + lead });
+    // For a recording that is interrupted: song time = base + frame / sampleRate.
+    const base = this.#offset - this.#startedAt;
+    take.onChunk = (samples, first) => onChunk?.(samples, { base, first, sampleRate: this.ctx.sampleRate });
     take.beeps = Array.from({ length: countIn }, (_, i) => this.#beep(take.goAt - countIn + i));
     this.#mic.source.connect(take.node);
     take.analyser = new AnalyserNode(this.ctx, { fftSize: 8192 }); // for the live pitch line
     this.#mic.source.connect(take.analyser);
     if (monitor) { // the reverb is only in your ears; the recording stays dry
-      this.#mic.source.connect(this.ctx.destination);
+      take.dry = new GainNode(this.ctx, { gain: 1 });
+      this.#mic.source.connect(take.dry).connect(this.ctx.destination);
       take.room = reverbInto(this.ctx, this.ctx.destination);
       take.send = new GainNode(this.ctx, { gain: sendGain(reverb) });
       this.#mic.source.connect(take.send).connect(take.room.input);
@@ -281,22 +300,22 @@ export class Engine {
     const samples = await this.#collect(take);
     this.#mic.source.disconnect();
     take.room?.room.disconnect();
+    take.dry?.disconnect();
     const { sampleRate } = this.ctx;
     let first = offset + (take.first ?? 0) / sampleRate - start;
     // What was said or coughed during the count-in is not part of the take.
     const skip = take.countIn ? Math.max(0, Math.round((take.origin - PICKUP - first) * sampleRate)) : 0;
     first += skip / sampleRate;
-    return { samples: samples.slice(skip), sampleRate, start: first, origin: take.origin };
+    return { samples: samples.slice(skip), sampleRate, start: first, origin: take.origin, gaps: take.gaps / sampleRate };
   }
 
   decode(data) {
     return this.ctx.decodeAudioData(data);
   }
 
-  async render(parts, limit) {
+  async render(parts, limit, seconds = this.duration) {
     const { sampleRate } = this.ctx;
-    const tail = parts.some(p => p.reverb) ? REVERB_SECONDS : 0; // so that the last echoes fade out
-    const ctx = new OfflineAudioContext(2, Math.ceil((this.duration + tail) * sampleRate), sampleRate);
+    const ctx = new OfflineAudioContext(2, Math.ceil(seconds * sampleRate), sampleRate);
     for (const { source } of graph(ctx, parts, limit).values()) source.start();
     return ctx.startRendering();
   }

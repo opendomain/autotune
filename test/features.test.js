@@ -84,6 +84,9 @@ test('A12: a correct take outscores detuned, late and incomplete ones; silence h
   assert.ok(good.overall >= 95, `good ${good.overall}`);
   for (const bad of [detuned, late, half]) assert.ok(bad.overall < good.overall - 10, `${bad.overall}`);
   assert.equal(of(rest(5)).overall, null);
+  // Only what was recorded is judged.
+  const first = score(analyze(song(0), RATE), reference, true, 0, 2.5);
+  assert.equal(first.phrases.length, 1);
   assert.ok(advice(half).text.includes('missing'));
 });
 

@@ -336,11 +336,11 @@ export function place(take, sampleRate, start, length) {
  * All corrections in order: timing, pitch, loudness. amounts are 0..1; tuning is as in correction().
  * guide is null when there is nothing to compare with, and then only a scale or edited notes can correct.
  */
-export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0 }, type = 'voice', tuning = {}) {
+export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0, maxShift = 1 }, type = 'voice', tuning = {}) {
   const { pitched, hits } = TYPES[type];
   if (!pitched) tune = 0;
   const before = analyze(voice, sampleRate, type);
-  const shifts = guide ? (hits ? hitShifts : phraseShifts)(before.rms, guide.rms) : [];
+  const shifts = guide ? (hits ? hitShifts(before.rms, guide.rms, Math.min(0.25, maxShift)) : phraseShifts(before.rms, guide.rms, maxShift)) : [];
   let out = retime(voice, sampleRate, shifts, timing);
   const timed = timing ? analyze(out, sampleRate, type) : before;
   const { ratios, target } = correction(timed.f0, guide?.f0, tune, tuning);

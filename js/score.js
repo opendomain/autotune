@@ -7,6 +7,7 @@
 //   phrase = (0.5 pitch + 0.3 timing + 0.2 volume, without the missing ones) x coverage
 // coverage is the share of the reference's sounding frames in which you also sound. The overall score is the mean
 // of the phrases, weighted by their length, so a missed phrase counts as 0.
+// Only phrases inside the time that was recorded are judged: what you never recorded is not a mistake.
 import { phrases, gateOf, HOP } from './dsp.js';
 
 export const SCORE_VERSION = 1;
@@ -16,7 +17,7 @@ const ramp = (value, good, bad) => Math.max(0, Math.min(100, 100 * (bad - value)
 const mean = list => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
 const median = list => [...list].sort((a, b) => a - b)[list.length >> 1] ?? 0;
 
-export function score(mine, reference, pitched = true) {
+export function score(mine, reference, pitched = true, from = 0, to = Infinity) {
   const myGate = gateOf(mine.rms);
   const refGate = gateOf(reference.rms);
   const sounding = f => mine.rms[f] >= myGate;
@@ -28,7 +29,8 @@ export function score(mine, reference, pitched = true) {
   let total = 0;
   let weight = 0;
   let covered = 0;
-  const results = phrases(reference.rms).map(([start, end]) => {
+  const judged = phrases(reference.rms).filter(([s, e]) => (s + e) / 2 * HOP >= from && (s + e) / 2 * HOP <= to);
+  const results = judged.map(([start, end]) => {
     const frames = [];
     for (let f = start; f < end; f++) if (reference.rms[f] >= refGate) frames.push(f);
     const heard = frames.filter(sounding);

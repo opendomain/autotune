@@ -4,7 +4,10 @@ function db(name, store) {
   opened[name] ??= new Promise((resolve, reject) => {
     const request = indexedDB.open(name, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(store, { keyPath: 'id' });
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      request.result.onversionchange = () => request.result.close(); // so that all data can be cleared
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
   });
   return opened[name];

@@ -5,88 +5,192 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sing-Along Autotune</title>
   <meta name="theme-color" content="#16181b">
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="icon.svg">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="js/app.js"></script>
 </head>
-<body>
+<body class="simple">
   <aside>
     <h1>Sing-Along Autotune</h1>
     <ul id="songs"></ul>
-    <label class="button" title="Select the audio files of all tracks of a song, including the vocal. They stay on this device">Add song…<input id="files" type="file" accept="audio/*" multiple></label>
-    <p class="hint">Select all of a song's track files at once, or drop them or their folder on the page.</p>
-    <button id="remove" hidden title="Delete this song from this device">Remove song</button>
+    <label class="button" title="One file is a backing track that you play over. Several files are the tracks of one song. They stay on this device">Add song…<input id="files" type="file" accept="audio/*" multiple></label>
+    <label class="button">Import project…<input id="import" type="file" accept=".zip,application/zip"></label>
+    <p class="hint">You can also drop audio files or a folder on the page.</p>
+    <button id="edit-song" hidden title="Rename the tracks and shift them in time">Edit song</button>
+    <button id="offline" hidden title="Keep this song in the browser, to use it without a connection">Save for offline</button>
+    <button id="remove" hidden>Remove song</button>
+    <p id="storage" class="hint"></p>
+    <button id="clear-data" class="adv">Clear all local data</button>
+    <p id="offline-state" class="hint"></p>
   </aside>
 
   <main>
     <header>
       <button id="play" title="Play or pause (Space)">Play</button>
       <button id="stop" title="Stop. While recording, this finishes the take">Stop</button>
-      <button id="record" title="Sing along from the playhead. The vocal track is left out of what you hear">● Record</button>
+      <button id="record" title="Record from the playhead (R)">● Record</button>
       <output id="time">00:00.0 / 00:00.0</output>
-      <span class="modes" role="group" aria-label="Which vocal to hear">
-        <button data-mode="original" title="Hear the singer of the song">Original</button>
-        <button data-mode="raw" title="Hear your recording as it was sung">My raw take</button>
-        <button data-mode="tuned" title="Hear your recording with the knobs applied">Tuned</button>
+      <span id="mic-state" class="mic-off">Microphone off</span>
+      <button id="undo" disabled title="Undo (Ctrl+Z)">Undo</button>
+      <button id="redo" class="adv" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
+      <span class="modes" role="group" aria-label="What to hear">
+        <button data-mode="original" title="Hear the original">Original</button>
+        <button data-mode="raw" title="Hear your recording as it was made">My raw take</button>
+        <button data-mode="tuned" title="Hear your recording with the corrections">Tuned</button>
       </span>
+      <label><input type="checkbox" id="solo-part"> Solo part</label>
+      <button id="karaoke-open">Karaoke view</button>
+      <button id="view" aria-pressed="false">Advanced</button>
     </header>
     <div id="key-speed">
-      <label title="Higher or lower, to fit your voice. Drums stay as they are. Double-click for 0">Key <input id="key" type="range" min="-6" max="6" step="1" value="0"> <output id="key-value">0 semitones</output></label>
-      <label title="Slower or faster, at the same pitch. Double-click for 100%">Speed <input id="speed" type="range" min="50" max="150" step="5" value="100"> <output id="speed-value">100%</output></label>
+      <label title="Higher or lower, to fit your voice. Drums stay as they are">Key <input id="key" type="range" min="-6" max="6" step="1" value="0"> <output id="key-value">0 semitones</output></label>
+      <label title="Slower or faster, at the same pitch">Speed <input id="speed" type="range" min="50" max="150" step="5" value="100"> <output id="speed-value">100%</output></label>
     </div>
     <p id="status" role="status"></p>
+    <p id="skipped" class="hint"></p>
 
-    <section id="studio" aria-label="Your voice">
-      <label class="kind">Track <select id="track"></select></label>
-      <label class="kind" title="What you replace. It decides which corrections are offered. It is guessed from the name of the track">Track type
-        <select id="kind">
-          <option value="voice">Voice</option>
-          <option value="melody">Melody (one note at a time)</option>
-          <option value="bass">Bass</option>
-          <option value="chords">Chords</option>
-          <option value="drums">Drums</option>
-        </select></label>
-      <div class="knobs">
-        <rotary-knob data-key="tune" label="TUNE" title="Moves your pitch towards the pitch of the vocal track, in your own octave. 100% is exactly on it" min="0" max="100" default="100" unit="%"></rotary-knob>
-        <rotary-knob data-key="loud" label="LOUD" title="Moves your volume towards the volume of the vocal track, phrase by phrase" min="0" max="100" default="70" unit="%" class="blue"></rotary-knob>
-        <rotary-knob data-key="timing" label="TIMING" title="Moves each of your phrases to where the vocal track sings it: later if you were early, earlier if you were late (up to 1 second)" min="0" max="100" default="100" unit="%" class="violet"></rotary-knob>
-        <rotary-knob data-key="harmony" label="HARMONIZE" title="Blends in the original vocal. 0% is only you, 100% is only the original" min="0" max="100" default="0" unit="%" class="red"></rotary-knob>
+    <section id="studio" aria-label="Your part">
+      <div class="row">
+        <label>Track <select id="track"></select></label>
+        <label title="It decides which corrections are offered. It is guessed from the name of the track">Track type
+          <select id="kind">
+            <option value="voice">Voice</option>
+            <option value="melody">Melody (one note at a time)</option>
+            <option value="bass">Bass</option>
+            <option value="chords">Chords</option>
+            <option value="drums">Drums</option>
+          </select></label>
+        <label>Tuning <select id="preset"><option>Natural</option><option selected>Studio</option><option>Strong</option><option>Robotic</option></select></label>
+        <label>Sound <select id="vocal-preset"><option>Off</option><option>Clean</option><option>Studio</option><option>Wide</option><option hidden>Custom</option></select></label>
       </div>
-      <div class="knobs small">
-        <rotary-knob data-key="voice" label="MY VOICE" title="Volume of your voice in the mix" min="-24" max="12" default="0" unit="dB"></rotary-knob>
-        <rotary-knob data-key="reverb" label="REVERB" title="Adds the echo of a room to your voice, and to what you hear of yourself while recording. Your raw recording export stays dry" min="0" max="100" default="20" unit="%" class="violet"></rotary-knob>
-        <rotary-knob data-key="guide" label="GUIDE" title="How much of the original vocal you hear while recording. 0% leaves it out" min="0" max="100" default="0" unit="%"></rotary-knob>
-        <rotary-knob data-key="latency" label="MIC DELAY" title="How late your microphone and speakers are together. Raise it if your raw take sounds behind the music. You can change it after singing" min="0" max="800" default="60" unit="ms"></rotary-knob>
+      <div class="row">
+        <button id="mic-test" aria-pressed="false">Test microphone</button>
+        <button id="redo-line" disabled>Re-sing line</button>
+        <button id="delete-take" class="adv" disabled>Delete take</button>
+        <label title="Three beeps before you start"><input type="checkbox" id="count-in" checked> Count-in</label>
+        <label title="Only with headphones: on speakers it howls"><input type="checkbox" id="monitor"> Hear myself</label>
+        <button id="mute-monitor" hidden>Mute my voice now</button>
       </div>
-      <div class="mic">
-        <button id="mic-test" aria-pressed="false" title="Lets the page use the microphone, and shows what it hears. Nothing is recorded or played">Test microphone</button>
-        <button id="measure" title="Plays five chirps and listens for them, to set MIC DELAY for your speakers or headphones and microphone">Set mic delay automatically</button>
+      <div class="row">
         <span id="mic-live" hidden>
           <meter id="mic-level" min="-60" max="0" low="-40" high="-3" optimum="-18" value="-60" aria-label="Microphone level"></meter>
-          <output id="mic-note"></output>
+          <output id="mic-note"></output> <strong id="clipping" hidden>CLIPPING</strong>
         </span>
         <span id="mic-status" class="hint" role="status"></span>
       </div>
-      <label title="Three beeps before you start. Partway into a song, the music also starts 3 seconds earlier"><input type="checkbox" id="count-in" checked> Count-in before recording</label>
-      <label title="Only with headphones: on speakers it howls"><input type="checkbox" id="monitor"> Hear myself while recording</label>
-      <p class="hint">Wear headphones, so that the microphone records only you. The corrections are applied to your take after you sing; turn them at any time.</p>
-      <div class="redo">
-        <button id="redo-line" disabled title="Sing only the line at the playhead again. It is shaded in the graph. The rest of your take stays">Re-sing line</button>
-        <button id="undo-line" disabled title="Go back to the take from before the last re-sung line">Undo re-sing</button>
-        <button id="delete-take" disabled title="Delete your take from this browser">Delete take</button>
+      <p class="hint">Wear headphones, so that the microphone records only you. Corrections are applied after you record.</p>
+
+      <div id="knobs" class="knobs">
+        <rotary-knob data-key="tune" label="TUNE" title="Moves your pitch to the target" min="0" max="100" default="100" unit="%"></rotary-knob>
+        <rotary-knob data-key="loud" label="LOUD" title="Moves your volume towards the original" min="0" max="100" default="70" unit="%" class="blue"></rotary-knob>
+        <rotary-knob data-key="timing" label="TIMING" title="Moves your phrases to where the original has them" min="0" max="100" default="100" unit="%" class="violet"></rotary-knob>
+        <rotary-knob data-key="harmony" label="BLEND" title="0% is only you, 100% is only the original" min="0" max="100" default="0" unit="%" class="red"></rotary-knob>
+        <rotary-knob data-key="chorus" label="HARMONY" title="Volume of the extra voices made from yours" min="0" max="100" default="0" unit="%" class="red"></rotary-knob>
+        <rotary-knob data-key="voice" label="MY VOICE" min="-24" max="12" default="0" unit="dB"></rotary-knob>
+        <rotary-knob data-key="reverb" label="REVERB" title="The echo of a room" min="0" max="100" default="20" unit="%" class="violet"></rotary-knob>
+        <rotary-knob data-key="guide" label="GUIDE" title="The original in your ears while recording" min="0" max="100" default="0" unit="%" class="adv"></rotary-knob>
+        <rotary-knob data-key="latency" label="MIC DELAY" title="How late your microphone and speakers are together" min="0" max="800" default="60" unit="ms" class="adv"></rotary-knob>
       </div>
-      <canvas id="pitch" aria-label="Pitch of the vocal track and of your voice"></canvas>
-      <p class="hint legend"><span class="c-guide">■ vocal track</span> <span class="c-raw">■ as you sang (white while recording)</span> <span class="c-tuned">■ tuned</span></p>
-      <div class="exports">
-        <span>Export WAV:</span>
-        <button id="export-raw" title="Your microphone recording without changes, lined up with the song">My recording</button>
-        <button id="export-adjusted" title="Your voice with all four knobs applied, lined up with the song">Adjusted vocal</button>
-        <button id="export-mix" title="The whole song with your adjusted vocal">Full song mix</button>
+
+      <canvas id="pitch" aria-label="Pitch of the target and of your part"></canvas>
+      <p class="hint legend"><span class="c-guide">■ target (wide)</span> <span class="c-raw">■ as you sang (white while recording)</span> <span class="c-tuned">■ tuned</span></p>
+
+      <div class="exports row">
+        <label>Export as <select id="format"><option value="wav">WAV</option><option value="mp3">MP3</option><option value="flac">FLAC</option><option value="ogg">Ogg Vorbis</option></select></label>
+        <label id="quality-label" hidden>Quality <select id="quality"></select></label>
+        <button id="export-raw">Dry recording</button>
+        <button id="export-adjusted">Adjusted part</button>
+        <button id="export-mix">Full mix</button>
+        <button id="export-stems" class="adv">Stems (ZIP)</button>
+        <button id="export-project" class="adv">Project (ZIP)</button>
+        <label class="adv"><input type="checkbox" id="tail"> 2 s tail for echoes</label>
+        <button id="export-cancel" hidden>Cancel export</button>
       </div>
+      <p id="export-info" class="hint adv"></p>
     </section>
+
+    <details class="adv panel" id="calibration"><summary>Calibration and routing</summary>
+      <div class="row"><button id="measure">Set mic delay automatically</button><span id="calibration-note" class="hint"></span></div>
+      <p class="hint">Plays five chirps and listens for them. Use speakers, or hold a headphone to the microphone.</p>
+      <p id="diagnostics" class="hint"></p>
+    </details>
+
+    <details class="adv panel" id="tuning"><summary>Tuning</summary>
+      <div class="row">
+        <label>Target <select id="target-mode"><option value="reference">Reference (the original)</option><option value="scale">Manual scale</option><option value="auto">Auto scale</option></select></label>
+        <label>Tonic <select id="tonic"></select></label>
+        <label>Scale <select id="scale"></select></label>
+        <span id="key-guess" class="hint"></span>
+      </div>
+      <fieldset class="row" id="allowed"><legend>Allowed notes</legend></fieldset>
+      <div class="row">
+        <label>Retune speed (ms) <input id="retune" type="number" min="0" max="500" step="10"></label>
+        <label>Vibrato kept (%) <input id="vibrato" type="number" min="0" max="100" step="5"></label>
+        <label>Note transitions (ms) <input id="glide" type="number" min="0" max="300" step="10"></label>
+        <label>Largest timing move (s) <input id="max-shift" type="number" min="0" max="2" step="0.1"></label>
+      </div>
+    </details>
+
+    <details class="adv panel" id="effects"><summary>Effects and harmony</summary>
+      <div id="rack"></div>
+      <div class="row"><label><input type="checkbox" id="match"> Keep the loudness the same, to compare fairly</label><button id="rack-reset">Reset effects</button></div>
+      <div id="voices"></div>
+    </details>
+
+    <details class="adv panel" id="editor"><summary>Takes and editing</summary>
+      <div id="take-list"></div>
+      <div class="row">
+        <label>Zoom <input id="zoom" type="range" min="4" max="200" value="12"></label>
+        <label>From (s) <input id="sel-from" type="number" min="0" step="0.1"></label>
+        <label>To (s) <input id="sel-to" type="number" min="0" step="0.1"></label>
+        <button id="audition">Play selection</button>
+        <label><input type="checkbox" id="loop"> Loop</label>
+      </div>
+      <div class="row">
+        <button id="use-selection" title="Use the chosen take for the selected time">Use take here</button>
+        <button id="split" title="Cut at the playhead">Split</button>
+        <button id="trim" title="Keep only the selected time of the part at the playhead">Trim</button>
+        <button id="earlier" title="Move the part at the playhead 20 ms earlier">◀ 20 ms</button>
+        <button id="later" title="Move the part at the playhead 20 ms later">20 ms ▶</button>
+        <button id="quieter">−1 dB</button>
+        <button id="louder">+1 dB</button>
+        <button id="cut">Remove part</button>
+      </div>
+      <div class="row">
+        <label>Note <select id="note"></select></label>
+        <button id="set-note" title="Tune the selected time to this note">Set note</button>
+        <button id="clear-notes">Clear notes in selection</button>
+      </div>
+      <div id="timeline-scroll"><canvas id="timeline" aria-label="Takes, the arrangement and notes. Drag to select a time."></canvas></div>
+      <p class="hint">Drag to select a time. Click a take's row to choose that take. The bottom rows show what is used, and the notes.</p>
+    </details>
+
+    <details class="panel" id="practice"><summary>Lyrics and practice</summary>
+      <div id="lyrics-now" aria-live="off"></div>
+      <div class="row">
+        <label class="button">Open lyrics (.lrc, .txt)<input id="lyrics-file" type="file" accept=".lrc,.txt,text/plain"></label>
+        <button id="tap" title="Press as each line starts (L)">Tap to time</button>
+        <label>Offset (s) <input id="lyrics-offset" type="number" step="0.1" value="0"></label>
+        <button id="lyrics-export">Export LRC</button>
+      </div>
+      <textarea id="lyrics-text" rows="6" placeholder="Paste or type lyrics here, one line each, or LRC with time stamps"></textarea>
+      <div class="row"><button id="score">Score my take</button><button id="clear-scores" class="adv">Clear history</button></div>
+      <div id="score-result" role="status"></div>
+      <div id="score-history" class="hint adv"></div>
+    </details>
 
     <p id="credit" class="hint" hidden></p>
     <div id="lanes"></div>
   </main>
+
+  <div id="karaoke" hidden role="dialog" aria-label="Karaoke">
+    <button id="karaoke-close">Exit karaoke (Esc)</button>
+    <p id="karaoke-count"></p>
+    <p id="karaoke-line"></p>
+    <p id="karaoke-next" class="hint"></p>
+    <canvas id="karaoke-pitch"></canvas>
+    <div class="row"><button id="karaoke-play">Play</button><button id="karaoke-record">● Record</button></div>
+  </div>
 </body>
 </html>
