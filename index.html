@@ -47,10 +47,11 @@
         <rotary-knob data-key="voice" label="MY VOICE" title="Volume of your voice in the mix" min="-24" max="12" default="0" unit="dB"></rotary-knob>
         <rotary-knob data-key="reverb" label="REVERB" title="Adds the echo of a room to your voice, and to what you hear of yourself while recording. Your raw recording export stays dry" min="0" max="100" default="20" unit="%" class="violet"></rotary-knob>
         <rotary-knob data-key="guide" label="GUIDE" title="How much of the original vocal you hear while recording. 0% leaves it out" min="0" max="100" default="0" unit="%"></rotary-knob>
-        <rotary-knob data-key="latency" label="MIC DELAY" title="How late your microphone and speakers are together. Raise it if your raw take sounds behind the music. You can change it after singing" min="0" max="500" default="60" unit="ms"></rotary-knob>
+        <rotary-knob data-key="latency" label="MIC DELAY" title="How late your microphone and speakers are together. Raise it if your raw take sounds behind the music. You can change it after singing" min="0" max="800" default="60" unit="ms"></rotary-knob>
       </div>
       <div class="mic">
         <button id="mic-test" aria-pressed="false" title="Lets the page use the microphone, and shows what it hears. Nothing is recorded or played">Test microphone</button>
+        <button id="measure" title="Plays five chirps and listens for them, to set MIC DELAY for your speakers or headphones and microphone">Set mic delay automatically</button>
         <span id="mic-live" hidden>
           <meter id="mic-level" min="-60" max="0" low="-40" high="-3" optimum="-18" value="-60" aria-label="Microphone level"></meter>
           <output id="mic-note"></output>

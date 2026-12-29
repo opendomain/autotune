@@ -1,5 +1,7 @@
 // Web Audio: playback, the microphone and rendering. A "part" is { key, buffer, gain, pan }.
 
+import { chirp, findDelay } from './dsp.js';
+
 const RAMP = 0.015;
 const PICKUP = 0.5; // seconds kept from before the end of a count-in, for a singer who starts early
 
@@ -177,6 +179,55 @@ export class Engine {
     this.#take?.send?.gain.setTargetAtTime(sendGain(amount), this.ctx.currentTime, RAMP);
   }
 
+  /** A recorder, with what it needs to collect the samples. The microphone still has to be connected to it. */
+  #capture() {
+    const node = new AudioWorkletNode(this.ctx, 'recorder', {
+      numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
+    });
+    const take = { node, chunks: [], first: null };
+    take.done = new Promise(resolve => {
+      node.port.onmessage = ({ data }) => {
+        if (data.done) return resolve();
+        take.first ??= data.first;
+        take.chunks.push(data.samples);
+      };
+    });
+    return take;
+  }
+
+  async #collect(take) {
+    take.node.port.postMessage('stop');
+    await take.done;
+    const samples = new Float32Array(take.chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const chunk of take.chunks) { samples.set(chunk, at); at += chunk.length; }
+    return samples;
+  }
+
+  /**
+   * Plays chirps and listens for them. Returns the delay of speakers and microphone together in seconds, on the same
+   * clock as a take, or null if they were not heard.
+   */
+  async measureLatency() {
+    await this.ctx.resume();
+    await this.openMic();
+    const capture = this.#capture();
+    this.#mic.source.connect(capture.node);
+    const { sampleRate } = this.ctx;
+    const buffer = monoBuffer(chirp(sampleRate), sampleRate);
+    const times = Array.from({ length: 5 }, (_, i) => this.ctx.currentTime + 0.4 + i);
+    for (const time of times) {
+      const source = new AudioBufferSourceNode(this.ctx, { buffer });
+      source.connect(this.ctx.destination);
+      source.start(time);
+    }
+    await new Promise(resolve => setTimeout(resolve, (times.at(-1) + 1.1 - this.ctx.currentTime) * 1000));
+    const samples = await this.#collect(capture);
+    this.#mic.source.disconnect(capture.node);
+    const start = (capture.first ?? 0) / sampleRate;
+    return findDelay(samples, sampleRate, times.map(t => t - start));
+  }
+
   /** Seconds until the singer is to start, or 0. */
   get countdown() {
     return this.#take ? Math.max(0, this.#take.goAt - this.ctx.currentTime) : 0;
@@ -196,24 +247,14 @@ export class Engine {
    * before the playhead, as far as the song goes back.
    */
   record(parts, monitor, countIn = 0, reverb = 0) {
-    const node = new AudioWorkletNode(this.ctx, 'recorder', {
-      numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
-    });
-    const take = { node, chunks: [], first: null };
-    take.done = new Promise(resolve => {
-      node.port.onmessage = ({ data }) => {
-        if (data.done) return resolve();
-        take.first ??= data.first;
-        take.chunks.push(data.samples);
-      };
-    });
+    const take = this.#capture();
     const origin = this.#offset;
     const lead = Math.min(countIn, origin);
     this.#offset = origin - lead;
     this.play(parts, countIn - lead + 0.1);
     Object.assign(take, { origin, countIn, goAt: this.#startedAt + lead });
     take.beeps = Array.from({ length: countIn }, (_, i) => this.#beep(take.goAt - countIn + i));
-    this.#mic.source.connect(node);
+    this.#mic.source.connect(take.node);
     take.analyser = new AnalyserNode(this.ctx, { fftSize: 4096 }); // for the live pitch line
     this.#mic.source.connect(take.analyser);
     if (monitor) { // the reverb is only in your ears; the recording stays dry
@@ -237,13 +278,9 @@ export class Engine {
     const offset = this.#offset;
     this.pause();
     for (const beep of take.beeps) beep.stop();
-    take.node.port.postMessage('stop');
-    await take.done;
+    const samples = await this.#collect(take);
     this.#mic.source.disconnect();
     take.room?.room.disconnect();
-    const samples = new Float32Array(take.chunks.reduce((n, c) => n + c.length, 0));
-    let at = 0;
-    for (const chunk of take.chunks) { samples.set(chunk, at); at += chunk.length; }
     const { sampleRate } = this.ctx;
     let first = offset + (take.first ?? 0) / sampleRate - start;
     // What was said or coughed during the count-in is not part of the take.

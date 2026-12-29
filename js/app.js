@@ -36,6 +36,7 @@ let key = 0;          // semitones that the song is moved
 let speed = 1;
 let transforming = false;
 let guideLines = [];  // the sung lines of the vocal track, { start, end }
+let measuring = false; // while the mic delay is measured
 let redo = null;      // the line that is being sung again
 let previous = null;  // the take from before the last re-sung line
 
@@ -188,7 +189,7 @@ const lineAt = position => guideLines.find(line => line.end > position + 0.2) ??
 /** Records a new take from the playhead, or with a line, only that line again. */
 async function record(line = null) {
   if (engine.recording) return finish();
-  if (starting) return;
+  if (starting || measuring) return;
   if (guide < 0) return say('First choose the vocal track that you want to sing: "Sing this" on its row.');
   if (!line && take && !confirm('Replace your take? The old one is deleted when the new one is kept.')) return;
   const id = loadId;
@@ -275,7 +276,7 @@ function stop() {
 }
 
 function togglePlay() {
-  if (transforming) return;
+  if (transforming || measuring) return;
   if (engine.recording) return finish();
   if (engine.playing) return engine.pause();
   if (engine.position >= engine.duration) engine.seek(0);
@@ -294,7 +295,7 @@ function noteName(hz) {
 
 async function testMic() {
   if (test) return endTest(true);
-  if (testStarting || engine.recording) return;
+  if (testStarting || engine.recording || measuring) return;
   testStarting = true;
   $('#mic-status').textContent = 'Allow the microphone if the browser asks.';
   try {
@@ -414,6 +415,37 @@ async function applyKeySpeed() {
   updateControls();
 }
 
+// ---- Mic delay ----
+async function measureDelay() {
+  if (measuring || engine.recording || starting) return;
+  if (!confirm('The app will play five chirps and listen for them.\n\nTake headphones off your ears and hold one to the '
+    + 'microphone, or use speakers. Turn the volume up, and keep quiet for 6 seconds.')) return;
+  engine.pause();
+  endTest(false);
+  measuring = true;
+  updateControls();
+  const report = text => { $('#mic-status').textContent = text; };
+  report('Listening for the chirps…');
+  try {
+    const delay = await engine.measureLatency();
+    if (delay === null) {
+      report('The chirps were not heard clearly, so Mic delay is unchanged. Turn the volume up, move the headphone '
+        + 'closer to the microphone, and try again.');
+    } else {
+      knobs.latency.value = delay * 1000;
+      saveKnobs();
+      report(`Mic delay is now ${Math.round(knobs.latency.value)} ms. You can put your headphones on again.`);
+      reprocess();
+    }
+  } catch (error) {
+    console.error(error);
+    report(error.name === 'NotAllowedError' ? 'Allow the microphone for this page, then try again.'
+      : `Could not measure the delay: ${error.message}`);
+  }
+  measuring = false;
+  updateControls();
+}
+
 // ---- Export ----
 async function exportWav(kind) {
   const names = { raw: 'my recording', adjusted: 'adjusted vocal', mix: 'full mix' };
@@ -472,7 +504,7 @@ function buildLane(t, i) {
   }
   row.querySelector('[type="radio"]').addEventListener('change', () => chooseGuide(i));
   row.querySelector('.wave').addEventListener('click', e => {
-    if (engine.recording || starting) return;
+    if (engine.recording || starting || measuring) return;
     const box = e.currentTarget.getBoundingClientRect();
     engine.seek((e.clientX - box.left) / box.width * engine.duration);
     if (engine.playing) start();
@@ -748,10 +780,11 @@ async function importSong(files, suggestion = 'My song') {
 function updateControls() {
   const ready = tracks.length > 0;
   const recording = engine.recording;
-  $('#play').disabled = $('#stop').disabled = !ready || starting || transforming;
+  $('#play').disabled = $('#stop').disabled = !ready || starting || transforming || measuring;
   $('#key').disabled = $('#speed').disabled = !ready || recording || starting || transforming;
-  $('#record').disabled = !ready || guide < 0 || starting || transforming;
-  $('#mic-test').disabled = recording || starting;
+  $('#record').disabled = !ready || guide < 0 || starting || transforming || measuring;
+  $('#mic-test').disabled = recording || starting || measuring;
+  $('#measure').disabled = recording || starting || measuring;
   $('#record').textContent = recording ? '■ Finish take' : '● Record';
   $('#record').setAttribute('aria-pressed', String(recording));
   for (const button of document.querySelectorAll('[data-mode]')) {
@@ -768,7 +801,7 @@ function showLine(position) {
   const text = chosen ? `Re-sing line ${clock(chosen.start)} – ${clock(chosen.end)}` : 'Re-sing line';
   const button = $('#redo-line');
   if (button.textContent !== text) button.textContent = text;
-  button.disabled = !chosen || !result || busy || engine.recording || starting || transforming;
+  button.disabled = !chosen || !result || busy || engine.recording || starting || transforming || measuring;
   $('#undo-line').disabled = !previous || busy || engine.recording || starting || transforming;
   $('#delete-take').disabled = !take || engine.recording || starting || transforming;
 }
@@ -823,6 +856,7 @@ async function main() {
   $('#undo-line').addEventListener('click', undoLine);
   $('#delete-take').addEventListener('click', deleteTake);
   $('#mic-test').addEventListener('click', testMic);
+  $('#measure').addEventListener('click', measureDelay);
   for (const slider of [$('#key'), $('#speed')]) {
     slider.addEventListener('input', showKeySpeed);
     slider.addEventListener('change', applyKeySpeed); // on release, because all tracks are made again

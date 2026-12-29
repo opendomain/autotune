@@ -330,3 +330,43 @@ export function splice(take, patch, from, to) {
   }
   return { samples: out, sampleRate, start };
 }
+
+/** A short rising chirp, which is easy to find again among other sounds. */
+export function chirp(sampleRate) {
+  const length = Math.round(0.03 * sampleRate);
+  return Float32Array.from({ length }, (_, i) => {
+    const t = i / sampleRate;
+    const phase = 2 * Math.PI * (2000 * t + 4000 / (2 * 0.03) * t * t); // 2 to 6 kHz
+    return 0.6 * Math.sin(phase) * Math.sin(Math.PI * i / length) ** 2;
+  });
+}
+
+/**
+ * How many seconds after it was played the chirp is heard. times: when each one was played, in seconds from the start
+ * of the recording. Returns null unless at least four chirps are found and they agree.
+ */
+export function findDelay(recording, sampleRate, times, maxDelay = 0.8) {
+  const click = chirp(sampleRate);
+  const power = Math.hypot(...click);
+  const found = [];
+  for (const time of times) {
+    const from = Math.round(time * sampleRate);
+    const to = Math.min(recording.length - click.length, from + Math.round(maxDelay * sampleRate));
+    if (to <= from) continue;
+    let heard = 0; // energy of the stretch that is compared
+    for (let i = 0; i < click.length; i++) heard += recording[from + i] ** 2;
+    let best = 0;
+    let at = 0;
+    for (let n = from; n < to; n++) {
+      let dot = 0;
+      for (let i = 0; i < click.length; i++) dot += recording[n + i] * click[i];
+      const score = Math.abs(dot) / (power * Math.sqrt(Math.max(heard, 1e-4)));
+      if (score > best) [best, at] = [score, n];
+      heard += recording[n + click.length] ** 2 - recording[n] ** 2;
+    }
+    if (best > 0.25) found.push((at - from) / sampleRate);
+  }
+  if (found.length < 4) return null;
+  const middle = median(found);
+  return found.filter(d => Math.abs(d - middle) < 0.012).length >= 4 ? middle : null;
+}

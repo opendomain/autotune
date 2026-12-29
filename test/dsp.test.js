@@ -1,7 +1,7 @@
 // node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HOP, analyze, lines, place, process, retime, phraseShifts, splice } from '../js/dsp.js';
+import { HOP, analyze, chirp, findDelay, lines, place, process, retime, phraseShifts, splice } from '../js/dsp.js';
 
 const SR = 48000;
 
@@ -96,4 +96,23 @@ test('splice replaces only the chosen part, and can extend a take', () => {
   const longer = splice(take, patch, 3.5, 4);
   assert.equal(longer.samples.length, 4000);
   assert.deepEqual([longer.samples[2999], longer.samples[3200], longer.samples[3700]], [1, 0, 2]);
+});
+
+test('finds the delay of the chirps, also quiet ones in noise with an echo', () => {
+  const times = [0.3, 1.3, 2.3, 3.3, 4.3];
+  const click = chirp(SR);
+  let seed = 1;
+  const noise = () => { seed = seed * 16807 % 2147483647; return seed / 1073741823 - 1; };
+  const heard = (level, delay) => {
+    const x = Float32Array.from({ length: 6 * SR }, () => noise() * 0.005);
+    for (const t of times) {
+      for (const [late, part] of [[0, 1], [0.011, 0.5]]) { // the sound itself and an echo
+        click.forEach((v, i) => { x[Math.round((t + delay + late) * SR) + i] += v * level * part; });
+      }
+    }
+    return x;
+  };
+  assert.ok(Math.abs(findDelay(heard(0.1, 0.214), SR, times) - 0.214) < 0.002);
+  assert.ok(Math.abs(findDelay(heard(1, 0.62), SR, times) - 0.62) < 0.002);
+  assert.equal(findDelay(heard(0, 0.2), SR, times), null);
 });

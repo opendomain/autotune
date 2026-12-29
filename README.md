@@ -49,6 +49,9 @@ fits your voice. Drums keep their key. A take belongs to the key and speed it wa
 | GUIDE | Original vocal in your ears while recording, 0% by default |
 | MIC DELAY | Delay of microphone and speakers, which is taken off your recording |
 
+**Set mic delay automatically** plays five chirps and listens for them. Use speakers, or take your headphones off
+and hold one to the microphone. Do it again when you change headphones or microphone.
+
 The four corrections work on the recorded take, not live. **Hear myself** gives you your voice without them.
 
 ## Limits
