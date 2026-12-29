@@ -55,7 +55,8 @@ The four corrections work on the recorded take, not live. **Hear myself** gives 
 
 - The vocal track should be one clean voice. Harmonies and heavy reverb confuse the pitch detection.
 - Timing moves whole phrases (long ones are cut into parts of 6 s or less). It does not stretch single syllables.
-- A take is kept until you reload the page or change songs. A new take replaces the old one.
+- The latest take of each song is saved in this browser, with its key, speed and vocal track. It is not uploaded.
+  A new take replaces it, and Undo re-sing does not survive a reload.
 
 ## Layout
 

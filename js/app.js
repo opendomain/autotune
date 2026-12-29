@@ -4,7 +4,7 @@ import { Engine, monoBuffer } from './engine.js';
 import { encodeWav } from './wav.js';
 import { transform } from './keyspeed.js';
 import { onDrop } from './drop.js';
-import { localSongs } from './store.js';
+import { localSongs, takes } from './store.js';
 
 const $ = selector => document.querySelector(selector);
 const say = (text = '') => { $('#status').textContent = text; };
@@ -25,7 +25,7 @@ let mode = 'original';
 let take = null;      // the recording: { samples, sampleRate, start }
 let result = null;    // the processed take: { voice, out (buffers), pitch }
 let guidePitch = null;
-let unsaved = false;  // a take that was not exported
+let unsaved = false;  // a take that could not be saved here, and was not exported
 let loadId = 0;
 let jobTimer;
 let jobNumber = 0;
@@ -114,6 +114,47 @@ function reprocess(note = '') {
   }, 200);
 }
 
+// ---- The saved take ----
+/** Keeps the take on this computer, with what it was sung with. */
+function saveTake() {
+  if (!take || guide < 0) return;
+  unsaved = true; // until it is stored
+  const saved = { id: song.id, ...take, key, speed, guide: tracks[guide].name };
+  takes.put(saved).then(() => { unsaved = false; }).catch(error => {
+    console.error(error);
+    say(`Could not save your take, so export it before you leave: ${error?.message ?? 'storage is full'}`);
+  });
+}
+
+/** Forgets the take, here and in storage. */
+function dropTake() {
+  jobNumber++; // drop work on it
+  clearTimeout(jobTimer);
+  take = result = live = previous = null;
+  unsaved = busy = false;
+  mode = 'original';
+  takes.remove(song.id).catch(console.error);
+}
+
+function deleteTake() {
+  if (!take || !confirm('Delete your take? This cannot be undone.')) return;
+  engine.pause();
+  dropTake();
+  say('Your take was deleted.');
+  updateControls();
+}
+
+/** A saved take at the sample rate of this computer, which can change with the audio device. */
+async function atOurRate({ samples, sampleRate, start }) {
+  const rate = engine.ctx.sampleRate;
+  if (sampleRate === rate) return { samples, sampleRate, start };
+  const ctx = new OfflineAudioContext(1, Math.ceil(samples.length * rate / sampleRate), rate);
+  const source = new AudioBufferSourceNode(ctx, { buffer: monoBuffer(samples, sampleRate) });
+  source.connect(ctx.destination);
+  source.start();
+  return { samples: (await ctx.startRendering()).getChannelData(0), sampleRate: rate, start };
+}
+
 // ---- What is heard ----
 function parts(what = mode, recording = false) {
   const anySolo = tracks.some(t => t.solo);
@@ -149,7 +190,7 @@ async function record(line = null) {
   if (engine.recording) return finish();
   if (starting) return;
   if (guide < 0) return say('First choose the vocal track that you want to sing: "Sing this" on its row.');
-  if (!line && unsaved && !confirm('Replace your take? It was not exported.')) return;
+  if (!line && take && !confirm('Replace your take? The old one is deleted when the new one is kept.')) return;
   const id = loadId;
   starting = true;
   endTest(false); // recording uses the same microphone
@@ -161,6 +202,7 @@ async function record(line = null) {
     if (id !== loadId) return;
     if (!localStorage.getItem(SETTINGS) && engine.reportedLatency > 0.02) {
       knobs.latency.value = engine.reportedLatency * 1000;
+      saveKnobs(); // or a saved take would come back out of time
     }
     if (line) engine.seek(line.start);
     else if (engine.position >= engine.duration - 0.5) engine.seek(0);
@@ -195,6 +237,7 @@ async function finish() {
     result = previous = null;
     unsaved = true;
     mode = 'tuned';
+    saveTake();
     reprocess();
   }
   updateControls();
@@ -210,8 +253,8 @@ function finishLine(recorded) {
     note = 'The line was replaced.';
     previous = take;
     take = splice(take, recorded, start + latency, end + latency);
-    unsaved = true;
     mode = 'tuned';
+    saveTake();
   }
   reprocess(note); // also when kept: recording may have dropped work that was not finished
   updateControls();
@@ -221,7 +264,7 @@ function undoLine() {
   if (!previous) return;
   take = previous;
   previous = null;
-  unsaved = true;
+  saveTake();
   reprocess();
 }
 
@@ -311,18 +354,9 @@ function setSliders(nextKey, nextSpeed) {
   showKeySpeed();
 }
 
-/** Makes all tracks again in the chosen key and speed. A take belongs to the old ones, so it is removed. */
-async function applyKeySpeed() {
-  const nextKey = Number($('#key').value);
-  const nextSpeed = Number($('#speed').value) / 100;
-  showKeySpeed();
-  if (nextKey === key && nextSpeed === speed) return;
-  if (take && !confirm('Change key or speed? Your take was sung with the old ones, and will be removed.')) {
-    return setSliders(key, speed);
-  }
+/** Makes all tracks again in a key and speed. Returns whether that worked. */
+async function remake(nextKey, nextSpeed) {
   const id = loadId;
-  engine.pause();
-  const songSeconds = engine.position * speed;
   transforming = true;
   updateControls();
   try {
@@ -341,26 +375,42 @@ async function applyKeySpeed() {
     };
     say(`Changing key and speed: 0 of ${list.length} tracks…`);
     await Promise.all(Array.from({ length: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) }, makeNext));
-    if (id !== loadId) return;
+    if (id !== loadId) return false;
     [key, speed] = [nextKey, nextSpeed];
     tracks.forEach((t, i) => { t.buffer = made[i]; });
     engine.duration = Math.max(...made.map(b => b.duration));
-    engine.seek(songSeconds / speed);
-    jobNumber++;
-    clearTimeout(jobTimer);
-    take = result = live = guidePitch = redo = previous = null;
-    unsaved = busy = false;
-    mode = 'original';
-    say('Ready.');
-    if (guide >= 0) chooseGuide(guide);
-    else arrangeLanes();
+    guidePitch = null;
+    transforming = false;
+    return true;
   } catch (error) {
     console.error(error);
-    if (id !== loadId) return;
+    if (id !== loadId) return false;
     setSliders(key, speed);
     say(`Could not change key or speed: ${error.message}`);
+    transforming = false;
+    updateControls();
+    return false;
   }
-  transforming = false;
+}
+
+/** For the sliders. A take belongs to the old key and speed, so it is removed. */
+async function applyKeySpeed() {
+  const nextKey = Number($('#key').value);
+  const nextSpeed = Number($('#speed').value) / 100;
+  showKeySpeed();
+  if (nextKey === key && nextSpeed === speed) return;
+  if (take && !confirm('Change key or speed? Your take was sung with the old ones, and will be deleted.')) {
+    return setSliders(key, speed);
+  }
+  engine.pause();
+  const songSeconds = engine.position * speed;
+  if (!await remake(nextKey, nextSpeed)) return;
+  engine.seek(songSeconds / speed);
+  if (take) dropTake();
+  mode = 'original';
+  say('Ready.');
+  if (guide >= 0) chooseGuide(guide);
+  else arrangeLanes();
   updateControls();
 }
 
@@ -462,14 +512,17 @@ function drawWaves() {
   }
 }
 
-async function chooseGuide(i) {
+async function chooseGuide(i, note) {
   guide = i;
   result = null;
   if (mode === 'tuned' || mode === 'raw') mode = 'original';
   arrangeLanes();
   if (engine.playing) start();
   const analysed = analyzeGuide().catch(error => say(`Could not analyze the vocal: ${error.message}`));
-  if (take) reprocess(); // the worker handles messages in order, so the analysis is there first
+  if (take) {
+    saveTake();
+    reprocess(note); // the worker handles messages in order, so the analysis is there first
+  }
   updateControls();
   await analysed;
 }
@@ -615,7 +668,7 @@ function unload() {
 }
 
 async function selectSong(next) {
-  if (unsaved && !confirm('Leave this song? Your take was not exported, and will be lost.')) return;
+  if (unsaved && !confirm('Leave this song? Your take could not be saved, and will be lost.')) return;
   unload();
   song = next;
   renderSongs();
@@ -636,10 +689,14 @@ async function selectSong(next) {
       if (id !== loadId) return;
       buffers.push(buffer);
     }
+    const saved = await takes.get(next.id).catch(console.error);
+    if (id !== loadId) return;
     engine.duration = Math.max(...buffers.map(b => b.duration));
     tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, original: buffer, fader: 0, pan: 0, mute: false, solo: false }));
     tracks.forEach(buildLane);
     const vocal = tracks.findIndex(t => VOCAL.test(t.name));
+    if (saved && await restore(saved, vocal)) return;
+    if (id !== loadId) return;
     say(vocal < 0 ? 'No track is named as a vocal. Choose it with "Sing this".'
       : `Ready. You will sing "${tracks[vocal].name}".`);
     if (vocal < 0) arrangeLanes();
@@ -649,6 +706,27 @@ async function selectSong(next) {
     if (id === loadId) say(`Could not load "${next.title}": ${error.message}`);
   }
   updateControls();
+}
+
+/** Puts a saved take back, with its key, speed and vocal track. Returns whether it did. */
+async function restore(saved, vocal) {
+  const id = loadId;
+  const named = tracks.findIndex(t => t.name === saved.guide);
+  const sung = named >= 0 ? named : vocal;
+  if (sung < 0) return false;
+  if (saved.key !== 0 || saved.speed !== 1) {
+    setSliders(saved.key, saved.speed);
+    arrangeLanes();
+    if (!await remake(saved.key, saved.speed)) return false;
+  }
+  const restored = await atOurRate(saved);
+  if (id !== loadId) return false;
+  take = restored;
+  engine.seek(take.start);
+  chooseGuide(sung, 'Your saved take is back.');
+  mode = 'tuned';
+  updateControls();
+  return true;
 }
 
 async function importSong(files, suggestion = 'My song') {
@@ -692,6 +770,7 @@ function showLine(position) {
   if (button.textContent !== text) button.textContent = text;
   button.disabled = !chosen || !result || busy || engine.recording || starting || transforming;
   $('#undo-line').disabled = !previous || busy || engine.recording || starting || transforming;
+  $('#delete-take').disabled = !take || engine.recording || starting || transforming;
 }
 
 function frame(now) {
@@ -712,6 +791,12 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+function saveKnobs() {
+  try {
+    localStorage.setItem(SETTINGS, JSON.stringify(Object.fromEntries(Object.entries(knobs).map(([k, v]) => [k, v.value]))));
+  } catch { /* not remembered */ }
+}
+
 async function main() {
   await engine.init();
   try {
@@ -722,9 +807,7 @@ async function main() {
 
   for (const [key, knob] of Object.entries(knobs)) {
     knob.addEventListener('input', () => {
-      try {
-        localStorage.setItem(SETTINGS, JSON.stringify(Object.fromEntries(Object.entries(knobs).map(([k, v]) => [k, v.value]))));
-      } catch { /* not remembered */ }
+      saveKnobs();
       if (['tune', 'loud', 'timing', 'latency'].includes(key)) {
         if (!engine.recording) reprocess();
       } else {
@@ -738,6 +821,7 @@ async function main() {
   $('#record').addEventListener('click', () => record());
   $('#redo-line').addEventListener('click', () => record(lineAt(engine.position)));
   $('#undo-line').addEventListener('click', undoLine);
+  $('#delete-take').addEventListener('click', deleteTake);
   $('#mic-test').addEventListener('click', testMic);
   for (const slider of [$('#key'), $('#speed')]) {
     slider.addEventListener('input', showKeySpeed);
@@ -757,6 +841,7 @@ async function main() {
   $('#remove').addEventListener('click', async () => {
     if (!confirm(`Remove "${song.title}" from this device?`)) return;
     await localSongs.remove(song.id);
+    await takes.remove(song.id);
     unload();
     song = null;
     $('#credit').hidden = true;
