@@ -1,0 +1,19 @@
+{
+  "songs": [
+    {
+      "id": "my-song",
+      "title": "My Song",
+      "credit": {
+        "artist": "Who made it",
+        "url": "https://example.com/the-song",
+        "license": "CC BY 4.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by/4.0/"
+      },
+      "tracks": [
+        { "name": "Drums", "url": "audio/my-song/drums.mp3" },
+        { "name": "Bass", "url": "audio/my-song/bass.mp3" },
+        { "name": "Vocals", "url": "audio/my-song/vocals.mp3" }
+      ]
+    }
+  ]
+}

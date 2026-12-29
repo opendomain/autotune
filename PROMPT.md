@@ -293,3 +293,22 @@ update the prompt each time it changes".
 **Rationale** — Keep the first recording simple while making studio editing and practice available on demand. Separate live feedback from offline rendering, preserve source takes, distinguish blending from generated harmonies and make quality measurable. Keep large downloads optional and processing local.
 
 **Scope** — Specification revision only. No application changes, new runtime test results or Git commit are claimed. Calibration tolerance, fixture thresholds and milestone grouping are proposed engineering defaults. Validate them against real recordings and document any revisions.
+
+### 8. v2-build · 2026-12-29
+
+**Request** — "here is an update prompt. make the changes to the application according to this new prompt."
+
+**Decisions**
+- Built in this order: pure logic and encoders with tests, then the interface, offline use and documents. Commits are grouped, not one per milestone.
+- Scoring judges only phrases inside the recorded time, so a short take is not scored against the whole song.
+- FLAC has its own encoder; MP3 and Ogg use wasm-media-encoders; ZIP uses fflate.
+- A full mix that would clip is turned down, with a message.
+- A save that fails shows a warning that stays, and the recording pieces are kept.
+
+**Rationale** — No build step, no server and no upload, as before. Nothing is shown as a finished feature unless it works.
+
+**Evidence** — [docs/VERIFICATION.md](docs/VERIFICATION.md): 30 unit tests and headless Chromium checks.
+
+**Limitations** — Not built: local transcription, vocal/instrument separation (models could not be downloaded), live
+pitch-corrected monitoring, relinking omitted media, gain envelopes. These requirements stay open. No real audio
+hardware, listening, Safari, Firefox or phone test. Not published: the work is on branch `v2`.
