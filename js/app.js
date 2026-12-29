@@ -1,5 +1,5 @@
 import './knob.js';
-import { HOP, analyze, splice } from './dsp.js';
+import { HOP, TYPES, analyze, guessType, splice } from './dsp.js';
 import { Engine, monoBuffer } from './engine.js';
 import { encodeWav } from './wav.js';
 import { transform } from './keyspeed.js';
@@ -40,6 +40,20 @@ let measuring = false; // while the mic delay is measured
 let redo = null;      // the line that is being sung again
 let previous = null;  // the take from before the last re-sung line
 
+const kind = () => tracks[guide]?.kind ?? 'voice';
+
+/** Shows the controls and words that fit what is being replaced. */
+function showKind() {
+  const type = kind();
+  const voice = type === 'voice';
+  $('#kind').value = type;
+  knobs.tune.hidden = !TYPES[type].pitched;
+  $('.legend').hidden = !TYPES[type].pitched;
+  knobs.voice.querySelector('span').textContent = voice ? 'MY VOICE' : 'MY PART';
+  $('#export-adjusted').textContent = voice ? 'Adjusted vocal' : 'Adjusted part';
+  $('.c-guide').textContent = voice ? '■ vocal track' : '■ original part';
+}
+
 // ---- Worker ----
 const worker = new Worker(new URL('./dsp-worker.js', import.meta.url), { type: 'module' });
 const waiting = new Map();
@@ -73,7 +87,7 @@ async function analyzeGuide() {
   const id = loadId;
   const { buffer } = tracks[guide];
   const samples = mono(buffer, buffer);
-  const found = await ask({ type: 'guide', samples, sampleRate: buffer.sampleRate }, [samples.buffer]);
+  const found = await ask({ type: 'guide', kind: kind(), samples, sampleRate: buffer.sampleRate }, [samples.buffer]);
   if (id !== loadId) return;
   guidePitch = found.f0;
   guideLines = found.lines;
@@ -104,7 +118,8 @@ function reprocess(note = '') {
       live = null; // the result has the whole line
       if (engine.playing && !engine.recording) start();
       const moved = shifts.filter(s => s.shift).length;
-      const summary = shifts.length ? `Ready. ${shifts.length} phrases sung, timing differs in ${moved}.`
+      const unit = TYPES[kind()].hits ? 'hits' : kind() === 'voice' ? 'phrases sung' : 'phrases';
+      const summary = shifts.length ? `Ready. ${shifts.length} ${unit}, timing differs in ${moved}.`
         : 'Your take is silent. Check which microphone the browser uses.';
       say(note ? `${summary} ${note}` : summary);
     } catch (error) {
@@ -120,7 +135,7 @@ function reprocess(note = '') {
 function saveTake() {
   if (!take || guide < 0) return;
   unsaved = true; // until it is stored
-  const saved = { id: song.id, ...take, key, speed, guide: tracks[guide].name };
+  const saved = { id: song.id, ...take, key, speed, guide: tracks[guide].name, kind: kind() };
   takes.put(saved).then(() => { unsaved = false; }).catch(error => {
     console.error(error);
     say(`Could not save your take, so export it before you leave: ${error?.message ?? 'storage is full'}`);
@@ -190,7 +205,7 @@ const lineAt = position => guideLines.find(line => line.end > position + 0.2) ??
 async function record(line = null) {
   if (engine.recording) return finish();
   if (starting || measuring) return;
-  if (guide < 0) return say('First choose the vocal track that you want to sing: "Sing this" on its row.');
+  if (guide < 0) return say('First choose the vocal track that you want to sing: "Replace" on its row.');
   if (!line && take && !confirm('Replace your take? The old one is deleted when the new one is kept.')) return;
   const id = loadId;
   starting = true;
@@ -447,20 +462,20 @@ async function measureDelay() {
 }
 
 // ---- Export ----
-async function exportWav(kind) {
-  const names = { raw: 'my recording', adjusted: 'adjusted vocal', mix: 'full mix' };
+async function exportWav(which) {
+  const names = { raw: 'my recording', adjusted: kind() === 'voice' ? 'adjusted vocal' : 'adjusted part', mix: 'full mix' };
   const changes = [key && `key ${keyText(key)}`, speed !== 1 && `${Math.round(speed * 100)}%`].filter(Boolean);
-  const title = `${song.title}${changes.length ? ` (${changes.join(', ')})` : ''} - ${names[kind]}`.replace(/[\\/:*?"<>|]/g, '_');
+  const title = `${song.title}${changes.length ? ` (${changes.join(', ')})` : ''} - ${names[which]}`.replace(/[\\/:*?"<>|]/g, '_');
   say('Exporting…');
   try {
     let buffer = result.voice;
-    if (kind !== 'raw') {
+    if (which !== 'raw') {
       const all = parts('tuned');
       // The adjusted vocal is your tuned voice with the blend of the original, and nothing else.
       const vocal = all.filter(p => p.key === 'tuned' || p.key === `track${guide}`);
       // Its level does not depend on MUTE and SOLO of the tracks.
       for (const p of vocal) if (p.key !== 'tuned') p.gain = dbToGain(tracks[guide].fader) * knobs.harmony.value / 100;
-      buffer = await engine.render(kind === 'mix' ? all : vocal, kind === 'mix');
+      buffer = await engine.render(which === 'mix' ? all : vocal, which === 'mix');
     }
     const href = URL.createObjectURL(encodeWav(buffer));
     Object.assign(document.createElement('a'), { href, download: `${title}.wav` }).click();
@@ -481,7 +496,7 @@ function buildLane(t, i) {
   row.className = 'lane';
   // Names come from files, so they are set as text and never as HTML.
   row.innerHTML = `<div class="strip">
-      <div><strong></strong><label title="Replace this vocal with your own voice"><input type="radio" name="guide"> Sing this</label></div>
+      <div><strong></strong><label title="Replace this vocal with your own voice"><input type="radio" name="guide"> Replace</label></div>
       <div><input type="range" data-key="fader" min="-60" max="6" step="0.5" value="0" title="Volume. Double-click for 0 dB">
         <button data-key="solo" aria-pressed="false">SOLO</button><button data-key="mute" aria-pressed="false">MUTE</button></div>
       <div><span class="hint">PAN</span><input type="range" data-key="pan" min="-1" max="1" step="0.05" value="0" title="Left or right. Double-click for the middle"></div>
@@ -549,6 +564,7 @@ async function chooseGuide(i, note) {
   result = null;
   if (mode === 'tuned' || mode === 'raw') mode = 'original';
   arrangeLanes();
+  showKind();
   if (engine.playing) start();
   const analysed = analyzeGuide().catch(error => say(`Could not analyze the vocal: ${error.message}`));
   if (take) {
@@ -560,7 +576,6 @@ async function chooseGuide(i, note) {
 }
 
 // ---- Pitch graph, 8 seconds around the playhead ----
-const LIVE_WINDOW = 0.06; // seconds of sound that one live value is found in
 let lastLive = null;      // the frame that was filled last
 let middle = 57;          // the note in the middle of the graph, as a MIDI number
 let tuning = '';          // flat, sharp or on the note, shown while singing
@@ -573,15 +588,16 @@ const inOctaveOf = (hz, reference) => (reference ? hz * 2 ** Math.round(Math.log
 /** Adds the pitch that is sung now to the live line. */
 function trackLive(position) {
   const analyser = engine.liveAnalyser;
-  if (!analyser || !live) { tuning = ''; recent = []; return; }
+  if (!analyser || !live || !TYPES[kind()].pitched) { tuning = ''; recent = []; return; }
+  const window = Math.max(0.06, 3 / TYPES[kind()].min); // seconds that one value is found in
   const samples = new Float32Array(analyser.fftSize);
   analyser.getFloatTimeDomainData(samples);
   const rate = engine.ctx.sampleRate;
-  const found = [...analyze(samples.subarray(samples.length - Math.round(LIVE_WINDOW * rate)), rate).f0]
+  const found = [...analyze(samples.subarray(samples.length - Math.round(window * rate)), rate, kind()).f0]
     .filter(Boolean).sort((a, b) => a - b);
   const hz = found[found.length >> 1] ?? 0;
   // The sound was sung before now: by the delay of the devices, and by half of the window.
-  const frame = Math.round((position - knobs.latency.value / 1000 - LIVE_WINDOW / 2) / HOP);
+  const frame = Math.round((position - knobs.latency.value / 1000 - window / 2) / HOP);
   if (frame < 0 || frame >= live.length) return;
   live.fill(hz, lastLive === null || frame - lastLive > 20 ? frame : Math.min(frame, lastLive + 1), frame + 1);
   lastLive = frame;
@@ -594,6 +610,8 @@ function trackLive(position) {
 
 function drawPitch(position) {
   const canvas = $('#pitch');
+  const { pitched } = TYPES[kind()];
+  canvas.hidden = !pitched && !engine.countdown; // without pitch, only the count-in is shown
   const width = canvas.clientWidth;
   if (canvas.width !== width) canvas.width = width;
   const height = canvas.height = 200;
@@ -624,7 +642,7 @@ function drawPitch(position) {
     g.fillStyle = '#4cc38a26';
     g.fillRect((chosen.start - from) / 8 * width, 0, (chosen.end - chosen.start) / 8 * width, height);
   }
-  line(guidePitch, '#e0b341', false, 9); // wide, to stay visible behind your voice
+  if (pitched) line(guidePitch, '#e0b341', false, 9); // wide, to stay visible behind your voice
   if (live) line(live, '#fff', true);
   else {
     line(result?.pitch.raw, '#8b929c', true);
@@ -696,6 +714,7 @@ function unload() {
   [key, speed] = [0, 1];
   setSliders(key, speed);
   $('#lanes').replaceChildren();
+  showKind();
   updateControls();
 }
 
@@ -724,13 +743,13 @@ async function selectSong(next) {
     const saved = await takes.get(next.id).catch(console.error);
     if (id !== loadId) return;
     engine.duration = Math.max(...buffers.map(b => b.duration));
-    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, original: buffer, fader: 0, pan: 0, mute: false, solo: false }));
+    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, original: buffer, kind: guessType(next.tracks[i].name), fader: 0, pan: 0, mute: false, solo: false }));
     tracks.forEach(buildLane);
     const vocal = tracks.findIndex(t => VOCAL.test(t.name));
     if (saved && await restore(saved, vocal)) return;
     if (id !== loadId) return;
-    say(vocal < 0 ? 'No track is named as a vocal. Choose it with "Sing this".'
-      : `Ready. You will sing "${tracks[vocal].name}".`);
+    say(vocal < 0 ? 'No track is named as a vocal. Choose a track with "Replace".'
+      : `Ready. You will sing "${tracks[vocal].name}". To play another part, press "Replace" on its row.`);
     if (vocal < 0) arrangeLanes();
     else chooseGuide(vocal);
   } catch (error) {
@@ -754,6 +773,7 @@ async function restore(saved, vocal) {
   const restored = await atOurRate(saved);
   if (id !== loadId) return false;
   take = restored;
+  if (saved.kind) tracks[sung].kind = saved.kind;
   engine.seek(take.start);
   chooseGuide(sung, 'Your saved take is back.');
   mode = 'tuned';
@@ -782,6 +802,7 @@ function updateControls() {
   const recording = engine.recording;
   $('#play').disabled = $('#stop').disabled = !ready || starting || transforming || measuring;
   $('#key').disabled = $('#speed').disabled = !ready || recording || starting || transforming;
+  $('#kind').disabled = guide < 0 || recording || starting || transforming || measuring;
   $('#record').disabled = !ready || guide < 0 || starting || transforming || measuring;
   $('#mic-test').disabled = recording || starting || measuring;
   $('#measure').disabled = recording || starting || measuring;
@@ -798,7 +819,8 @@ function updateControls() {
 /** Says on the button which line it is about. */
 function showLine(position) {
   const chosen = redo ?? (take && lineAt(position));
-  const text = chosen ? `Re-sing line ${clock(chosen.start)} – ${clock(chosen.end)}` : 'Re-sing line';
+  const what = kind() === 'voice' ? 'Re-sing line' : TYPES[kind()].pitched ? 'Re-record line' : 'Re-record section';
+  const text = chosen ? `${what} ${clock(chosen.start)} – ${clock(chosen.end)}` : what;
   const button = $('#redo-line');
   if (button.textContent !== text) button.textContent = text;
   button.disabled = !chosen || !result || busy || engine.recording || starting || transforming || measuring;
@@ -857,6 +879,14 @@ async function main() {
   $('#delete-take').addEventListener('click', deleteTake);
   $('#mic-test').addEventListener('click', testMic);
   $('#measure').addEventListener('click', measureDelay);
+  $('#kind').addEventListener('change', () => {
+    if (guide < 0) return;
+    tracks[guide].kind = $('#kind').value;
+    const was = mode;
+    chooseGuide(guide);
+    if (take) mode = was;
+    updateControls();
+  });
   for (const slider of [$('#key'), $('#speed')]) {
     slider.addEventListener('input', showKeySpeed);
     slider.addEventListener('change', applyKeySpeed); // on release, because all tracks are made again

@@ -20,7 +20,7 @@ Pages serves the root of the `main` branch, so every push to `main` redeploys th
 
 ## Use
 
-1. Open a song. Tracks named like a vocal are on top and highlighted. **Sing this** chooses the one you replace.
+1. Open a song. Tracks named like a vocal are on top and highlighted. **Replace** chooses the one you replace.
 2. Press **Test microphone** to allow the microphone and check that it hears you.
 3. Put on headphones, click a waveform to choose where to start, and press **Record**. Press it again to finish.
 4. Turn the knobs and compare **Original**, **My raw take** and **Tuned**.
@@ -37,6 +37,16 @@ stops by itself. **Undo re-sing** brings back the line from before.
 
 **Key** (6 semitones either way) and **Speed** (50 to 150%) change the whole song before you sing, so that it
 fits your voice. Drums keep their key. A take belongs to the key and speed it was sung in.
+
+Any track can be replaced, also an instrument. **Track type** is guessed from its name and can be changed:
+
+| Type | What is different |
+|---|---|
+| Voice | All corrections |
+| Melody | All corrections, pitches up to 2000 Hz |
+| Bass | All corrections, pitches from 30 to 400 Hz |
+| Chords | No TUNE or pitch graph; sections of 8 s are recorded again instead of lines |
+| Drums | As Chords, and TIMING moves every hit to the nearest one of the track (at most 0.25 s) |
 
 | Knob | What it does |
 |---|---|

@@ -255,7 +255,7 @@ export class Engine {
     Object.assign(take, { origin, countIn, goAt: this.#startedAt + lead });
     take.beeps = Array.from({ length: countIn }, (_, i) => this.#beep(take.goAt - countIn + i));
     this.#mic.source.connect(take.node);
-    take.analyser = new AnalyserNode(this.ctx, { fftSize: 4096 }); // for the live pitch line
+    take.analyser = new AnalyserNode(this.ctx, { fftSize: 8192 }); // for the live pitch line
     this.#mic.source.connect(take.analyser);
     if (monitor) { // the reverb is only in your ears; the recording stays dry
       this.#mic.source.connect(this.ctx.destination);

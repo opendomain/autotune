@@ -1,7 +1,7 @@
 // node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HOP, analyze, chirp, findDelay, lines, place, process, retime, phraseShifts, splice } from '../js/dsp.js';
+import { HOP, analyze, chirp, findDelay, guessType, onsets, lines, place, process, retime, phraseShifts, splice } from '../js/dsp.js';
 
 const SR = 48000;
 
@@ -115,4 +115,34 @@ test('finds the delay of the chirps, also quiet ones in noise with an echo', () 
   assert.ok(Math.abs(findDelay(heard(0.1, 0.214), SR, times) - 0.214) < 0.002);
   assert.ok(Math.abs(findDelay(heard(1, 0.62), SR, times) - 0.62) < 0.002);
   assert.equal(findDelay(heard(0, 0.2), SR, times), null);
+});
+
+test('guesses the type of a track from its name', () => {
+  const names = ['Lead Vocals', 'Drums', 'Bass Guitar', 'Lead Guitar', 'Rhythm Guitar', 'Piano', 'FX'];
+  assert.deepEqual(names.map(guessType), ['voice', 'drums', 'bass', 'melody', 'chords', 'chords', 'chords']);
+});
+
+test('tunes a bass far below the range of a voice', () => {
+  const low = analyze(song([[1, 1.5, 41.2]]), SR, 'bass');
+  assert.ok(Math.abs(cents(middle(low.f0, 1.2, 2.3), 41.2)) < 15);
+  const { out } = process(song([[1, 1.5, 44]]), SR, low, { tune: 1 }, 'bass');
+  assert.ok(Math.abs(cents(middle(analyze(out, SR, 'bass').f0, 1.2, 2.3), 41.2)) < 25);
+});
+
+test('times drums hit by hit, early and late ones alike', () => {
+  const beat = offsets => song(offsets.map((late, i) => [0.5 + i * 0.5 + late, 0.12, 180]));
+  const reference = analyze(beat([0, 0, 0, 0, 0, 0]), SR, 'drums');
+  const late = [0.08, -0.06, 0.1, 0, -0.09, 0.05];
+  const { out } = process(beat(late), SR, reference, { timing: 1 }, 'drums');
+  const got = onsets(analyze(out, SR, 'drums').rms);
+  const want = onsets(reference.rms);
+  assert.equal(got.length, 6);
+  got.forEach((f, i) => assert.ok(Math.abs(f - want[i]) <= 1, `hit ${i} is ${f - want[i]} frames off`));
+});
+
+test('does not change the pitch of chords', () => {
+  const sung = song([[1, 0.8, 230]]);
+  const reference = analyze(guide, SR, 'chords');
+  assert.ok(reference.f0.every(v => v === 0));
+  assert.deepEqual(process(sung, SR, reference, { tune: 1 }, 'chords').out, sung);
 });

@@ -1,8 +1,24 @@
 // The four corrections, as plain functions on mono Float32Arrays. No Web Audio, so they run in a worker and in Node.
 
 export const HOP = 0.01; // seconds between analysis frames
-const FMIN = 70;
-const FMAX = 1000;
+
+/** What can be replaced. min and max are the pitches that are looked for, in Hz; hits are timed one by one. */
+export const TYPES = {
+  voice: { min: 70, max: 1000, pitched: true },
+  melody: { min: 70, max: 2000, pitched: true },
+  bass: { min: 30, max: 400, pitched: true },
+  chords: { pitched: false },
+  drums: { pitched: false, hits: true },
+};
+
+/** The likely type of a track, from its name. */
+export function guessType(name) {
+  if (/vocal|vox|voice|sing|choir|chorus|a ?c+ap+el+a/i.test(name)) return 'voice';
+  if (/drum|percussion|kick|snare|hi.?hat|cymbal|tom\b/i.test(name)) return 'drums';
+  if (/bass/i.test(name)) return 'bass';
+  if (/lead|solo|melody|sax|flute|violin|trumpet|whistle|harmonica/i.test(name)) return 'melody';
+  return 'chords'; // no pitch correction, which is the safe choice
+}
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const median = values => [...values].sort((a, b) => a - b)[values.length >> 1];
@@ -22,8 +38,10 @@ export function gateOf(rms) {
 }
 
 /** Pitch (Hz, 0 = none) and loudness of every frame. Pitch is found with the YIN method. */
-export function analyze(x, sampleRate) {
-  const step = Math.max(1, Math.floor(sampleRate / 12000)); // pitch needs no more than about 12 kHz
+export function analyze(x, sampleRate, type = 'voice') {
+  const { min: FMIN, max: FMAX, pitched } = TYPES[type];
+  // Pitch needs a rate of about 12 times the highest note.
+  const step = Math.max(1, Math.floor(sampleRate / Math.max(6000, (FMAX ?? 0) * 12)));
   const rate = sampleRate / step;
   const low = new Float32Array(Math.floor(x.length / step));
   for (let i = 0; i < low.length; i++) {
@@ -37,10 +55,11 @@ export function analyze(x, sampleRate) {
   const f0 = new Float32Array(frames);
   for (let f = 0; f < frames; f++) rms[f] = rmsAt(x, Math.round(f * hop), Math.round(hop));
   const gate = gateOf(rms);
+  if (!pitched) return { f0, rms };
 
   const minLag = Math.floor(rate / FMAX);
   const maxLag = Math.ceil(rate / FMIN);
-  const size = Math.round(rate * 0.025);
+  const size = Math.round(rate * Math.max(0.025, 1.5 / FMIN)); // at least one and a half periods
   const d = new Float32Array(maxLag + 1);
   for (let f = 0; f < frames; f++) {
     if (rms[f] < gate) continue;
@@ -121,6 +140,36 @@ export function phraseShifts(mine, guide, maxShift = 1) {
   });
 }
 
+/** Where notes or hits start: the frames where the level jumps up. */
+export function onsets(rms) {
+  const jump = 2 * gateOf(rms);
+  const rise = f => rms[f] - (rms[f - 2] ?? 0);
+  const found = [];
+  for (let f = 0; f < rms.length; f++) {
+    if (rise(f) < jump || (found.length && f - found.at(-1) < 8)) continue;
+    found.push(f);
+  }
+  return found;
+}
+
+/** Like phraseShifts, but for every hit: it moves to the nearest hit of the guide, if that is close. */
+export function hitShifts(mine, guide, maxShift = 0.25) {
+  const reach = Math.round(maxShift / HOP);
+  const targets = onsets(guide);
+  const taken = new Set();
+  const hits = onsets(mine);
+  return hits.map((hit, i) => {
+    let best = null;
+    for (const target of targets) {
+      if (!taken.has(target) && Math.abs(target - hit) <= reach && (best === null || Math.abs(target - hit) < Math.abs(best - hit))) best = target;
+    }
+    if (best !== null) taken.add(best);
+    const start = Math.max(0, hit - 2); // cut a moment before the hit, never through it
+    const end = i + 1 < hits.length ? Math.max(start, hits[i + 1] - 2) : mine.length;
+    return { start, end, shift: best === null ? 0 : best - hit };
+  });
+}
+
 /** Moves every phrase by its shift times amount (0..1). The cuts are in the gaps between phrases. */
 export function retime(x, sampleRate, shifts, amount) {
   if (!amount || !shifts.length) return x.slice();
@@ -194,10 +243,11 @@ export function shiftPitch(x, sampleRate, f0, ratios) {
       const half = period >> 1;
       let best = mark + period;
       let bestScore = -Infinity;
+      const stride = Math.max(2, period >> 7); // long periods need no more points than short ones
       for (let next = mark + Math.round(period * 0.85); next <= mark + Math.round(period * 1.15); next++) {
         let dot = 0;
         let power = 1e-12;
-        for (let k = -half; k < half; k += 2) {
+        for (let k = -half; k < half; k += stride) {
           const b = x[next + k] ?? 0;
           dot += (x[mark + k] ?? 0) * b;
           power += b * b;
@@ -282,11 +332,13 @@ export function place(take, sampleRate, start, length) {
 }
 
 /** All corrections in order: timing, pitch, loudness. amounts are 0..1. */
-export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0 }) {
-  const before = analyze(voice, sampleRate);
-  const shifts = phraseShifts(before.rms, guide.rms);
+export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0 }, type = 'voice') {
+  const { pitched, hits } = TYPES[type];
+  if (!pitched) tune = 0;
+  const before = analyze(voice, sampleRate, type);
+  const shifts = (hits ? hitShifts : phraseShifts)(before.rms, guide.rms);
   let out = retime(voice, sampleRate, shifts, timing);
-  const timed = timing ? analyze(out, sampleRate) : before;
+  const timed = timing ? analyze(out, sampleRate, type) : before;
   const ratios = correction(timed.f0, guide.f0, tune);
   if (tune) out = shiftPitch(out, sampleRate, timed.f0, ratios);
   out = matchLoudness(out, sampleRate, timed.rms, guide.rms, loud);
@@ -370,3 +422,7 @@ export function findDelay(recording, sampleRate, times, maxDelay = 0.8) {
   const middle = median(found);
   return found.filter(d => Math.abs(d - middle) < 0.012).length >= 4 ? middle : null;
 }
+
+/** For parts without clear lines: pieces of 8 seconds, to record again. */
+export const sections = (frames, length = 8) =>
+  Array.from({ length: Math.ceil(frames * HOP / length) }, (_, i) => ({ start: i * length, end: Math.min(frames * HOP, (i + 1) * length) }));

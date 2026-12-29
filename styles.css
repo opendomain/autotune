@@ -37,6 +37,8 @@ rotary-knob.red { --cap: #ff6b6b; }
 .small .dial::after { height: 11px; }
 .mic, #mic-live { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .mic { margin-bottom: 10px; }
+.kind { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.kind select { font: inherit; color: inherit; background: #16181b; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 .redo { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 #mic-test[aria-pressed="true"] { background: #23704e; }
 #mic-level { width: 180px; height: 14px; }
