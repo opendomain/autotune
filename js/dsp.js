@@ -1,0 +1,295 @@
+// The four corrections, as plain functions on mono Float32Arrays. No Web Audio, so they run in a worker and in Node.
+
+export const HOP = 0.01; // seconds between analysis frames
+const FMIN = 70;
+const FMAX = 1000;
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const median = values => [...values].sort((a, b) => a - b)[values.length >> 1];
+
+function rmsAt(x, center, half) {
+  const from = Math.max(0, center - half);
+  const to = Math.min(x.length, center + half);
+  let sum = 0;
+  for (let i = from; i < to; i++) sum += x[i] * x[i];
+  return to > from ? Math.sqrt(sum / (to - from)) : 0;
+}
+
+/** Level below which a frame counts as silence: relative to the loud parts, and never below -54 dB. */
+export function gateOf(rms) {
+  const sorted = Float32Array.from(rms).sort();
+  return Math.max(0.002, sorted[Math.floor(sorted.length * 0.95)] * 0.1 || 0);
+}
+
+/** Pitch (Hz, 0 = none) and loudness of every frame. Pitch is found with the YIN method. */
+export function analyze(x, sampleRate) {
+  const step = Math.max(1, Math.floor(sampleRate / 12000)); // pitch needs no more than about 12 kHz
+  const rate = sampleRate / step;
+  const low = new Float32Array(Math.floor(x.length / step));
+  for (let i = 0; i < low.length; i++) {
+    let sum = 0;
+    for (let k = 0; k < step; k++) sum += x[i * step + k];
+    low[i] = sum / step;
+  }
+  const hop = sampleRate * HOP;
+  const frames = Math.ceil(x.length / hop);
+  const rms = new Float32Array(frames);
+  const f0 = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) rms[f] = rmsAt(x, Math.round(f * hop), Math.round(hop));
+  const gate = gateOf(rms);
+
+  const minLag = Math.floor(rate / FMAX);
+  const maxLag = Math.ceil(rate / FMIN);
+  const size = Math.round(rate * 0.025);
+  const d = new Float32Array(maxLag + 1);
+  for (let f = 0; f < frames; f++) {
+    if (rms[f] < gate) continue;
+    const start = Math.round(f * HOP * rate - (size + maxLag) / 2);
+    if (start < 0 || start + size + maxLag >= low.length) continue;
+    let running = 0;
+    d[0] = 1;
+    for (let lag = 1; lag <= maxLag; lag++) {
+      let sum = 0;
+      for (let i = start; i < start + size; i++) {
+        const diff = low[i] - low[i + lag];
+        sum += diff * diff;
+      }
+      running += sum;
+      d[lag] = running ? sum * lag / running : 1;
+    }
+    let lag = minLag;
+    while (lag < maxLag && d[lag] > 0.15) lag++;
+    while (lag < maxLag && d[lag + 1] < d[lag]) lag++;
+    if (lag >= maxLag || d[lag] > 0.3) continue;
+    const [a, b, c] = [d[lag - 1], d[lag], d[lag + 1]];
+    const bend = a - 2 * b + c;
+    const exact = lag + (bend ? (a - c) / (2 * bend) : 0); // between the samples
+    f0[f] = rate / exact;
+  }
+  return { f0, rms };
+}
+
+/** Stretches of sound, as [first frame, end frame]. Long ones are cut at their quietest place. */
+export function phrases(rms) {
+  const gate = gateOf(rms);
+  const found = [];
+  for (let f = 0; f < rms.length; f++) {
+    if (rms[f] < gate) continue;
+    const last = found.at(-1);
+    if (last && f - last[1] < 25) last[1] = f + 1; // gaps under 0.25 s are part of the phrase
+    else found.push([f, f + 1]);
+  }
+  const split = ([s, e]) => {
+    if (e - s <= 600) return [[s, e]];
+    let cut = s + 200;
+    for (let f = cut; f < Math.min(s + 600, e - 100); f++) if (rms[f] < rms[cut]) cut = f;
+    return [[s, cut], ...split([cut, e])];
+  };
+  return found.filter(([s, e]) => e - s >= 12).flatMap(split);
+}
+
+/**
+ * For each sung phrase, how many frames it must move to match the guide: positive means later (the singer was early),
+ * negative means earlier (the singer was late).
+ */
+export function phraseShifts(mine, guide, maxShift = 1) {
+  const reach = Math.round(maxShift / HOP);
+  const shape = (rms, f) => Math.sqrt(rms[f] ?? 0);
+  // Loudness, and how it rises: the rise marks the start of notes, which is what the ear times by.
+  const features = (rms, from, to) => {
+    const values = [];
+    for (let f = from; f < to; f++) values.push(shape(rms, f), 2 * Math.max(0, shape(rms, f) - shape(rms, f - 3)));
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    const centered = values.map(v => v - mean);
+    const norm = Math.hypot(...centered);
+    return norm ? centered.map(v => v / norm) : centered;
+  };
+  return phrases(mine).map(([start, end]) => {
+    const from = start - 15;
+    const to = end + 15;
+    const sung = features(mine, from, to);
+    let best = 0;
+    let bestScore = 0.35; // below this the two do not look alike, and the phrase stays where it is
+    for (let shift = -reach; shift <= reach; shift++) {
+      const target = features(guide, from + shift, to + shift);
+      let score = 0;
+      for (let i = 0; i < sung.length; i++) score += sung[i] * target[i];
+      score -= 0.15 * Math.abs(shift) / reach; // of two equal matches, the nearer one
+      if (score > bestScore) [best, bestScore] = [shift, score];
+    }
+    return { start, end, shift: best };
+  });
+}
+
+/** Moves every phrase by its shift times amount (0..1). The cuts are in the gaps between phrases. */
+export function retime(x, sampleRate, shifts, amount) {
+  if (!amount || !shifts.length) return x.slice();
+  const out = new Float32Array(x.length);
+  const hop = sampleRate * HOP;
+  const fade = Math.round(sampleRate * 0.008);
+  shifts.forEach(({ start, end, shift }, i) => {
+    const before = shifts[i - 1];
+    const after = shifts[i + 1];
+    const from = before ? Math.round((before.end + start) / 2 * hop) : 0;
+    const to = after ? Math.round((end + after.start) / 2 * hop) : x.length;
+    const move = Math.round(shift * amount * hop);
+    for (let n = Math.max(0, from - fade); n < Math.min(x.length, to + fade); n++) {
+      const at = n + move;
+      if (at < 0 || at >= out.length) continue;
+      const gain = Math.min(1, before ? (n - from + fade) / (2 * fade) : 1, after ? (to + fade - n) / (2 * fade) : 1);
+      out[at] += x[n] * gain;
+    }
+  });
+  return out;
+}
+
+/** The pitch ratio of every frame that moves the singer towards the guide, whatever octave the singer is in. */
+export function correction(mine, guide, amount) {
+  const wanted = new Float32Array(mine.length);
+  let last = 0;
+  for (let f = 0; f < mine.length; f++) {
+    if (!mine[f]) { last = 0; continue; }
+    let target = 0;
+    for (let k = 0; k <= 10 && !target; k++) target = guide[f - k] || guide[f + k] || 0;
+    if (target) {
+      let semitones = 12 * Math.log2(target / mine[f]);
+      semitones -= 12 * Math.round(semitones / 12);
+      last = semitones;
+    }
+    wanted[f] = last;
+  }
+  return wanted.map((_, f) => {
+    if (!mine[f]) return 1;
+    let sum = 0;
+    let n = 0;
+    for (let k = f - 3; k <= f + 3; k++) if (mine[k]) { sum += wanted[k]; n++; }
+    return 2 ** (amount * sum / n / 12);
+  });
+}
+
+/**
+ * Changes pitch without changing length or the character of the voice (TD-PSOLA): single periods of the voice are cut
+ * out and put down again closer together (higher) or further apart (lower). Unvoiced sound is left as it is.
+ */
+export function shiftPitch(x, sampleRate, f0, ratios) {
+  const out = x.slice();
+  const hop = sampleRate * HOP;
+  const frameAt = n => clamp(Math.round(n / hop), 0, f0.length - 1);
+  const fade = Math.round(sampleRate * 0.01);
+  for (let first = 0; first < f0.length; first++) {
+    if (!f0[first]) continue;
+    let end = first;
+    while (end < f0.length && f0[end]) end++;
+    const from = Math.round(first * hop);
+    const to = Math.min(x.length, Math.round(end * hop));
+    const periodAt = n => Math.round(sampleRate / (f0[clamp(frameAt(n), first, end - 1)]));
+
+    // Marks: one per period, each at the place that looks most like the one before.
+    const marks = [];
+    let mark = from;
+    for (let n = from; n < Math.min(to, from + periodAt(from)); n++) if (x[n] > x[mark]) mark = n;
+    while (mark < to) {
+      marks.push(mark);
+      const period = periodAt(mark);
+      const half = period >> 1;
+      let best = mark + period;
+      let bestScore = -Infinity;
+      for (let next = mark + Math.round(period * 0.85); next <= mark + Math.round(period * 1.15); next++) {
+        let dot = 0;
+        let power = 1e-12;
+        for (let k = -half; k < half; k += 2) {
+          const b = x[next + k] ?? 0;
+          dot += (x[mark + k] ?? 0) * b;
+          power += b * b;
+        }
+        const score = dot / Math.sqrt(power);
+        if (score > bestScore) [best, bestScore] = [next, score];
+      }
+      mark = best;
+    }
+
+    const length = to - from;
+    if (!marks.length || length <= 0) { first = end; continue; }
+    const sum = new Float32Array(length);
+    const weight = new Float32Array(length);
+    let nearest = 0;
+    for (let at = marks[0]; at < to;) {
+      while (nearest + 1 < marks.length && Math.abs(marks[nearest + 1] - at) <= Math.abs(marks[nearest] - at)) nearest++;
+      const source = marks[nearest];
+      const period = periodAt(source);
+      const center = Math.round(at);
+      for (let k = -period; k < period; k++) {
+        const i = center + k - from;
+        if (i < 0 || i >= length) continue;
+        const window = 0.5 + 0.5 * Math.cos(Math.PI * k / period);
+        sum[i] += (x[source + k] ?? 0) * window;
+        weight[i] += window;
+      }
+      at += period / ratios[frameAt(at)];
+    }
+    for (let i = 0; i < length; i++) {
+      const mix = Math.min(1, i / fade, (length - 1 - i) / fade);
+      out[from + i] = x[from + i] * (1 - mix) + sum[i] / Math.max(1, weight[i]) * mix;
+    }
+    first = end;
+  }
+  return out;
+}
+
+/** Brings the loudness of the singer towards that of the guide, by at most 18 dB. */
+export function matchLoudness(x, sampleRate, mine, guide, amount) {
+  if (!amount) return x.slice();
+  const half = 15; // compare 0.3 s around each frame, so that the gain follows phrases and not every syllable
+  const average = (rms, f) => {
+    let sum = 0;
+    for (let k = Math.max(0, f - half); k <= f + half; k++) sum += (rms[k] ?? 0) ** 2;
+    return Math.sqrt(sum / (2 * half + 1));
+  };
+  const myGate = gateOf(mine);
+  const guideGate = gateOf(guide);
+  const gains = new Float32Array(mine.length);
+  for (let f = 0; f < mine.length; f++) {
+    if (mine[f] < myGate) continue; // never turn up the noise between phrases
+    const level = average(guide, f);
+    if (level >= guideGate) gains[f] = clamp(level / average(mine, f), 1 / 8, 8);
+  }
+  const known = gains.filter(Boolean);
+  let gain = known.length ? median(known) : 1; // where the guide is silent, the usual gain
+  const usual = gain;
+  for (let f = 0; f < gains.length; f++) {
+    const target = gains[f] || (mine[f] >= myGate ? usual : gain);
+    gain += 0.15 * (target - gain);
+    gains[f] = gain ** amount;
+  }
+  const hop = sampleRate * HOP;
+  return x.map((v, n) => {
+    const f = n / hop;
+    const i = Math.floor(f);
+    const a = gains[Math.min(i, gains.length - 1)];
+    const b = gains[Math.min(i + 1, gains.length - 1)];
+    return v * (a + (b - a) * (f - i));
+  });
+}
+
+/** Puts a recording on the timeline of the song. start: the song time of its first sample, after latency. */
+export function place(take, sampleRate, start, length) {
+  const out = new Float32Array(length);
+  const at = Math.round(start * sampleRate);
+  const skip = Math.max(0, -at);
+  const part = take.subarray(skip, Math.max(skip, Math.min(take.length, length - at)));
+  if (part.length) out.set(part, at + skip);
+  return out;
+}
+
+/** All corrections in order: timing, pitch, loudness. amounts are 0..1. */
+export function process(voice, sampleRate, guide, { tune = 0, loud = 0, timing = 0 }) {
+  const before = analyze(voice, sampleRate);
+  const shifts = phraseShifts(before.rms, guide.rms);
+  let out = retime(voice, sampleRate, shifts, timing);
+  const timed = timing ? analyze(out, sampleRate) : before;
+  const ratios = correction(timed.f0, guide.f0, tune);
+  if (tune) out = shiftPitch(out, sampleRate, timed.f0, ratios);
+  out = matchLoudness(out, sampleRate, timed.rms, guide.rms, loud);
+  const pitch = timed.f0.map((f, i) => f * ratios[i]);
+  return { out, shifts, pitch: { raw: before.f0, tuned: pitch } };
+}

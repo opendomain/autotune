@@ -1,0 +1,68 @@
+# Sing-Along Autotune
+
+Replace the vocal of a multitrack song with your own voice. Plain JavaScript (ES modules), no build step,
+no dependencies. A companion to [Mixer](https://github.com/opendomain/mixer).
+
+Live at https://opendomain.github.io/autotune/
+
+## Run
+
+Serve the folder over http(s); `file://` will not work, and the microphone needs https or localhost.
+
+    python3 -m http.server 3000
+
+Open http://localhost:3000. Use **Add song…** for your own songs, or add them under `audio/` and list them in `songs.json`.
+
+## Hosting on GitHub Pages
+
+Pages serves the root of the `main` branch, so every push to `main` redeploys the site
+(**Settings → Pages → Deploy from a branch → `main` / `(root)`**). URLs are relative, because the site runs from a subpath.
+
+## Use
+
+1. Open a song. Tracks named like a vocal are on top and highlighted. **Sing this** chooses the one you replace.
+2. Put on headphones, click a waveform to choose where to start, and press **Record**. Press it again to finish.
+3. Turn the knobs and compare **Original**, **My raw take** and **Tuned**.
+4. Export your recording, the adjusted vocal or the full song mix as WAV. All start at the start of the song.
+
+| Knob | What it does |
+|---|---|
+| AUTO TUNE | Moves your pitch towards the vocal track, in your own octave |
+| AUTO LOUD | Moves your volume towards the vocal track (at most 18 dB) |
+| AUTO TIMING | Moves your phrases later if you were early and earlier if you were late (at most 1 s) |
+| HARMONIZE | Blend of your voice (0%) and the original vocal (100%) |
+| MY VOICE | Volume of your voice in the mix |
+| GUIDE | Original vocal in your ears while recording, 0% by default |
+| MIC DELAY | Delay of microphone and speakers, which is taken off your recording |
+
+The four corrections work on the recorded take, not live. **Hear myself** gives you your voice without them.
+
+## Limits
+
+- The vocal track should be one clean voice. Harmonies and heavy reverb confuse the pitch detection.
+- Timing moves whole phrases (long ones are cut into parts of 6 s or less). It does not stretch single syllables.
+- A take is kept until you reload the page or change songs. A new take replaces the old one.
+
+## Layout
+
+| File | Purpose |
+|---|---|
+| js/dsp.js | Pitch detection, timing, pitch shifting (TD-PSOLA), loudness |
+| js/dsp-worker.js | Runs dsp.js off the main thread |
+| js/engine.js | Playback, microphone and rendering |
+| js/recorder-worklet.js | Records the microphone, sample accurate |
+| js/app.js | UI |
+| js/knob.js, wav.js, drop.js | Unchanged from Mixer |
+
+Tests: `node --test test/dsp.test.js`
+
+## Credits
+
+"[Free Music and Free Beer](https://ccmixter.org/files/admiralbob77/38104)" by Admiral Bob feat. SackJo22,
+© 2012, licensed under [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/).
+The stems in `audio/free-music-and-free-beer/` are the original files, renamed only.
+
+"[A Spatial Voyage From A To B](https://ccmixter.org/files/Kamihamiha/39405)" by Kamihamiha, © 2012,
+a remix of "[Spatial voyage from A to B](https://ccmixter.org/files/hansatom/35912)" by Hans Atom, © 2012.
+Both are licensed under [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/).
+The stems in `audio/a-spatial-voyage-from-a-to-b/` are the original files, renamed only.

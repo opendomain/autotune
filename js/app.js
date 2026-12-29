@@ -1,0 +1,517 @@
+import './knob.js';
+import { HOP } from './dsp.js';
+import { Engine, monoBuffer } from './engine.js';
+import { encodeWav } from './wav.js';
+import { onDrop } from './drop.js';
+import { localSongs } from './store.js';
+
+const $ = selector => document.querySelector(selector);
+const say = (text = '') => { $('#status').textContent = text; };
+const dbToGain = db => (db <= -60 ? 0 : 10 ** (db / 20));
+const clock = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const VOCAL = /vocal|vox|voice|sing|choir|chorus|a ?c+ap+el+a/i;
+
+const engine = new Engine();
+const knobs = Object.fromEntries([...document.querySelectorAll('rotary-knob')].map(k => [k.dataset.key, k]));
+const SETTINGS = 'autotune-knobs';
+
+let library = [];
+let song = null;
+let tracks = [];      // { name, buffer, fader, pan, mute, solo, row, head }
+let guide = -1;       // index of the vocal track that you replace
+let mode = 'original';
+let take = null;      // the recording: { samples, sampleRate, start }
+let result = null;    // the processed take: { voice, out (buffers), pitch }
+let guidePitch = null;
+let unsaved = false;  // a take that was not exported
+let loadId = 0;
+let jobTimer;
+let jobNumber = 0;
+let busy = false;     // the result does not match the knobs yet
+let starting = false;
+
+// ---- Worker ----
+const worker = new Worker(new URL('./dsp-worker.js', import.meta.url), { type: 'module' });
+const waiting = new Map();
+let messages = 0;
+worker.onmessage = ({ data }) => {
+  const { resolve, reject } = waiting.get(data.id);
+  waiting.delete(data.id);
+  if (data.error) reject(new Error(data.error));
+  else resolve(data.result);
+};
+worker.onerror = () => say('The audio processing could not start. Use a current version of Chrome, Edge, Firefox or Safari.');
+const ask = (message, transfer) => new Promise((resolve, reject) => {
+  const id = ++messages;
+  waiting.set(id, { resolve, reject });
+  worker.postMessage({ ...message, id }, transfer);
+});
+
+function mono({ length, numberOfChannels }, buffer) {
+  const out = new Float32Array(length);
+  for (let c = 0; c < numberOfChannels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < length; i++) out[i] += data[i] / numberOfChannels;
+  }
+  return out;
+}
+
+async function analyzeGuide() {
+  guidePitch = null;
+  if (guide < 0) return;
+  const id = loadId;
+  const { buffer } = tracks[guide];
+  const samples = mono(buffer, buffer);
+  const { f0 } = await ask({ type: 'guide', samples, sampleRate: buffer.sampleRate }, [samples.buffer]);
+  if (id === loadId) guidePitch = f0;
+}
+
+/** Applies the knobs to the take, shortly after the last change. */
+function reprocess() {
+  if (!take || guide < 0) return;
+  busy = true;
+  updateControls();
+  clearTimeout(jobTimer);
+  const number = ++jobNumber;
+  jobTimer = setTimeout(async () => {
+    const id = loadId;
+    say('Tuning your take…');
+    try {
+      const { voice, out, shifts, pitch } = await ask({
+        type: 'process',
+        take: take.samples,
+        sampleRate: take.sampleRate,
+        start: take.start - knobs.latency.value / 1000,
+        length: Math.ceil(engine.duration * take.sampleRate),
+        amounts: { tune: knobs.tune.value / 100, loud: knobs.loud.value / 100, timing: knobs.timing.value / 100 },
+      });
+      if (number !== jobNumber || id !== loadId) return;
+      result = { voice: monoBuffer(voice, take.sampleRate), out: monoBuffer(out, take.sampleRate), pitch };
+      busy = false;
+      if (engine.playing && !engine.recording) start();
+      const moved = shifts.filter(s => s.shift).length;
+      say(shifts.length ? `Ready. ${shifts.length} phrases sung, timing differs in ${moved}.`
+        : 'Your take is silent. Check which microphone the browser uses.');
+    } catch (error) {
+      console.error(error);
+      if (number === jobNumber) say(`Could not process the take: ${error.message}`);
+    }
+    updateControls();
+  }, 200);
+}
+
+// ---- What is heard ----
+function parts(what = mode, recording = false) {
+  const anySolo = tracks.some(t => t.solo);
+  const level = t => (t.mute || (anySolo && !t.solo) ? 0 : dbToGain(t.fader));
+  const harmony = knobs.harmony.value / 100;
+  const list = tracks.map((t, i) => {
+    let gain = level(t);
+    if (i === guide) gain *= recording ? knobs.guide.value / 100 : { original: 1, raw: 0, tuned: harmony }[what];
+    return { key: `track${i}`, buffer: t.buffer, gain, pan: t.pan };
+  });
+  if (!recording && result) {
+    const voice = dbToGain(knobs.voice.value);
+    if (what === 'raw') list.push({ key: 'raw', buffer: result.voice, gain: voice });
+    if (what === 'tuned') list.push({ key: 'tuned', buffer: result.out, gain: voice * (1 - harmony) });
+  }
+  return list;
+}
+
+const start = () => engine.play(parts());
+
+function setMode(next) {
+  mode = next;
+  if (engine.playing && !engine.recording) start();
+  updateControls();
+}
+
+async function record() {
+  if (engine.recording) return finish();
+  if (starting) return;
+  if (guide < 0) return say('First choose the vocal track that you want to sing: "Sing this" on its row.');
+  if (unsaved && !confirm('Replace your take? It was not exported.')) return;
+  const id = loadId;
+  starting = true;
+  updateControls();
+  try {
+    engine.pause();
+    await engine.ctx.resume();
+    await engine.openMic();
+    if (id !== loadId) return;
+    if (!localStorage.getItem(SETTINGS) && engine.reportedLatency > 0.02) {
+      knobs.latency.value = engine.reportedLatency * 1000;
+    }
+    if (engine.position >= engine.duration - 0.5) engine.seek(0);
+    jobNumber++; // drop work on the old take
+    clearTimeout(jobTimer);
+    busy = false;
+    engine.record(parts(mode, true), $('#monitor').checked);
+    say('Recording. Sing! Press Stop when you are done.');
+  } catch (error) {
+    console.error(error);
+    say(`Could not record: ${error.name === 'NotAllowedError' ? 'allow the microphone for this page.' : error.message}`);
+  } finally {
+    starting = false;
+    updateControls();
+  }
+}
+
+async function finish() {
+  const id = loadId;
+  const recorded = await engine.finish();
+  if (!recorded || id !== loadId) return;
+  engine.seek(recorded.start);
+  if (recorded.samples.length < recorded.sampleRate / 2) {
+    say('That take was too short, and was not kept.');
+  } else {
+    take = recorded;
+    result = null;
+    unsaved = true;
+    mode = 'tuned';
+    reprocess();
+  }
+  updateControls();
+}
+
+function stop() {
+  if (engine.recording) return finish();
+  engine.pause();
+  engine.seek(0);
+}
+
+function togglePlay() {
+  if (engine.recording) return finish();
+  if (engine.playing) return engine.pause();
+  if (engine.position >= engine.duration) engine.seek(0);
+  start();
+}
+
+// ---- Export ----
+async function exportWav(kind) {
+  const names = { raw: 'my recording', adjusted: 'adjusted vocal', mix: 'full mix' };
+  const title = `${song.title} - ${names[kind]}`.replace(/[\\/:*?"<>|]/g, '_');
+  say('Exporting…');
+  try {
+    let buffer = result.voice;
+    if (kind !== 'raw') {
+      const all = parts('tuned');
+      // The adjusted vocal is your tuned voice with the blend of the original, and nothing else.
+      const vocal = all.filter(p => p.key === 'tuned' || p.key === `track${guide}`);
+      // Its level does not depend on MUTE and SOLO of the tracks.
+      for (const p of vocal) if (p.key !== 'tuned') p.gain = dbToGain(tracks[guide].fader) * knobs.harmony.value / 100;
+      buffer = await engine.render(kind === 'mix' ? all : vocal, kind === 'mix');
+    }
+    const href = URL.createObjectURL(encodeWav(buffer));
+    Object.assign(document.createElement('a'), { href, download: `${title}.wav` }).click();
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+    unsaved = false;
+    say(`Exported ${title}.wav`);
+  } catch (error) {
+    console.error(error);
+    say(`Could not export: ${error.message}`);
+  }
+}
+
+// ---- Tracks ----
+const isVocal = (t, i) => i === guide || VOCAL.test(t.name);
+
+function buildLane(t, i) {
+  const row = document.createElement('section');
+  row.className = 'lane';
+  // Names come from files, so they are set as text and never as HTML.
+  row.innerHTML = `<div class="strip">
+      <div><strong></strong><label title="Replace this vocal with your own voice"><input type="radio" name="guide"> Sing this</label></div>
+      <div><input type="range" data-key="fader" min="-60" max="6" step="0.5" value="0" title="Volume. Double-click for 0 dB">
+        <button data-key="solo" aria-pressed="false">SOLO</button><button data-key="mute" aria-pressed="false">MUTE</button></div>
+      <div><span class="hint">PAN</span><input type="range" data-key="pan" min="-1" max="1" step="0.05" value="0" title="Left or right. Double-click for the middle"></div>
+    </div><div class="wave"><canvas></canvas><div class="head"></div></div>`;
+  row.querySelector('strong').textContent = row.querySelector('strong').title = t.name;
+  for (const input of row.querySelectorAll('input[type="range"]')) {
+    const { key } = input.dataset;
+    input.setAttribute('aria-label', `${t.name} ${key}`);
+    const apply = () => { t[key] = input.valueAsNumber; engine.update(parts(mode, engine.recording)); };
+    input.addEventListener('input', apply);
+    input.addEventListener('dblclick', () => { input.value = 0; apply(); });
+  }
+  for (const button of row.querySelectorAll('button')) {
+    button.addEventListener('click', () => {
+      const { key } = button.dataset;
+      t[key] = !t[key];
+      button.setAttribute('aria-pressed', String(t[key]));
+      engine.update(parts(mode, engine.recording));
+    });
+  }
+  row.querySelector('[type="radio"]').addEventListener('change', () => chooseGuide(i));
+  row.querySelector('.wave').addEventListener('click', e => {
+    if (engine.recording || starting) return;
+    const box = e.currentTarget.getBoundingClientRect();
+    engine.seek((e.clientX - box.left) / box.width * engine.duration);
+    if (engine.playing) start();
+  });
+  t.row = row;
+  t.head = row.querySelector('.head');
+}
+
+/** Vocal tracks are on top and highlighted, the one you sing first of all. */
+function arrangeLanes() {
+  const rank = i => (i === guide ? 0 : isVocal(tracks[i], i) ? 1 : 2);
+  const order = tracks.map((_, i) => i).sort((a, b) => rank(a) - rank(b) || a - b);
+  $('#lanes').replaceChildren(...order.map(i => {
+    const { row } = tracks[i];
+    row.classList.toggle('vocal', isVocal(tracks[i], i));
+    row.classList.toggle('guide', i === guide);
+    row.querySelector('[type="radio"]').checked = i === guide;
+    return row;
+  }));
+  drawWaves();
+}
+
+function drawWaves() {
+  for (const { row, buffer } of tracks) {
+    const canvas = row.querySelector('canvas');
+    const width = canvas.width = Math.max(1, canvas.clientWidth);
+    const height = canvas.height = 52;
+    const g = canvas.getContext('2d');
+    g.fillStyle = row.classList.contains('vocal') ? '#e0b341' : '#6b7280';
+    const data = buffer.getChannelData(0);
+    const per = buffer.sampleRate * engine.duration / width;
+    for (let x = 0; x < width; x++) {
+      let peak = 0;
+      for (let i = Math.floor(x * per); i < Math.min(data.length, (x + 1) * per); i += 8) peak = Math.max(peak, Math.abs(data[i]));
+      g.fillRect(x, height / 2 * (1 - peak), 1, Math.max(1, height * peak));
+    }
+  }
+}
+
+async function chooseGuide(i) {
+  guide = i;
+  result = null;
+  if (mode === 'tuned' || mode === 'raw') mode = 'original';
+  arrangeLanes();
+  if (engine.playing) start();
+  const analysed = analyzeGuide().catch(error => say(`Could not analyze the vocal: ${error.message}`));
+  if (take) reprocess(); // the worker handles messages in order, so the analysis is there first
+  updateControls();
+  await analysed;
+}
+
+// ---- Pitch graph, 8 seconds around the playhead ----
+function drawPitch(position) {
+  const canvas = $('#pitch');
+  const width = canvas.clientWidth;
+  if (canvas.width !== width) canvas.width = width;
+  canvas.height = 140;
+  const g = canvas.getContext('2d');
+  const from = position - 3;
+  const y = hz => 140 - Math.log2(hz / 65) / 4 * 140; // four octaves from C2
+  const line = (values, color, nearGuide, size = 3) => {
+    g.fillStyle = color;
+    for (let x = 0; x < width; x += 2) {
+      const f = Math.round((from + x / width * 8) / HOP);
+      let hz = values?.[f];
+      if (!hz) continue;
+      // Shown in the octave of the vocal track, to compare the notes.
+      if (nearGuide && guidePitch?.[f]) hz *= 2 ** Math.round(Math.log2(guidePitch[f] / hz));
+      g.fillRect(x, y(hz) - size / 2, 2.5, size);
+    }
+  };
+  line(guidePitch, '#e0b341', false, 9); // wide, to stay visible behind your voice
+  line(result?.pitch.raw, '#8b929c', true);
+  line(result?.pitch.tuned, '#4cc38a', true);
+  g.fillStyle = '#fff6';
+  g.fillRect(width * 3 / 8, 0, 1, 140);
+}
+
+// ---- Songs ----
+async function refreshLibrary() {
+  let server = [];
+  try {
+    const response = await fetch('songs.json');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    server = (await response.json()).songs;
+  } catch (error) {
+    console.warn('Could not read songs.json', error);
+  }
+  library = [...server, ...await localSongs.all().catch(() => [])];
+  renderSongs();
+}
+
+function renderSongs() {
+  $('#songs').replaceChildren(...library.map(s => {
+    const button = Object.assign(document.createElement('button'), { textContent: s.title });
+    button.setAttribute('aria-current', String(s.id === song?.id));
+    button.addEventListener('click', () => selectSong(s));
+    const li = document.createElement('li');
+    li.append(button);
+    return li;
+  }));
+  $('#remove').hidden = !song?.local;
+}
+
+/** Creative Commons licenses require visible credit. */
+function renderCredit({ title, credit }) {
+  $('#credit').hidden = !credit;
+  if (!credit) return;
+  const link = (textContent, href) => Object.assign(document.createElement('a'), { textContent, href, target: '_blank', rel: 'noopener' });
+  $('#credit').replaceChildren(link(`“${title}”`, credit.url), ` by ${credit.artist}, licensed under `,
+    link(credit.license, credit.licenseUrl), '. Credit it when you share a mix.');
+}
+
+function unload() {
+  loadId++;
+  jobNumber++;
+  clearTimeout(jobTimer);
+  if (engine.recording) engine.finish();
+  engine.pause();
+  engine.seek(0);
+  engine.duration = 0;
+  tracks = [];
+  guide = -1;
+  mode = 'original';
+  take = result = guidePitch = null;
+  unsaved = busy = false;
+  $('#lanes').replaceChildren();
+  updateControls();
+}
+
+async function selectSong(next) {
+  if (unsaved && !confirm('Leave this song? Your take was not exported, and will be lost.')) return;
+  unload();
+  song = next;
+  renderSongs();
+  renderCredit(next);
+  const id = loadId;
+  try {
+    const buffers = [];
+    for (const [i, track] of next.tracks.entries()) { // one at a time, to limit memory
+      say(`Loading ${i + 1} of ${next.tracks.length}…`);
+      let data;
+      if (track.blob) data = await track.blob.arrayBuffer();
+      else {
+        const response = await fetch(track.url);
+        if (!response.ok) throw new Error(`${track.name}: HTTP ${response.status}`);
+        data = await response.arrayBuffer();
+      }
+      const buffer = await engine.decode(data);
+      if (id !== loadId) return;
+      buffers.push(buffer);
+    }
+    engine.duration = Math.max(...buffers.map(b => b.duration));
+    tracks = buffers.map((buffer, i) => ({ name: next.tracks[i].name, buffer, fader: 0, pan: 0, mute: false, solo: false }));
+    tracks.forEach(buildLane);
+    const vocal = tracks.findIndex(t => VOCAL.test(t.name));
+    say(vocal < 0 ? 'No track is named as a vocal. Choose it with "Sing this".'
+      : `Ready. You will sing "${tracks[vocal].name}".`);
+    if (vocal < 0) arrangeLanes();
+    else chooseGuide(vocal);
+  } catch (error) {
+    console.error(error);
+    if (id === loadId) say(`Could not load "${next.title}": ${error.message}`);
+  }
+  updateControls();
+}
+
+async function importSong(files, suggestion = 'My song') {
+  if (!files.length || engine.recording) return;
+  const title = prompt(`Title of the song with these ${files.length} tracks`, suggestion)?.trim();
+  if (!title) return;
+  const tracks = [...files].map(file => ({ name: file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '), blob: file }));
+  const added = { id: crypto.randomUUID(), title, tracks, local: true };
+  try {
+    await localSongs.put(added);
+  } catch (error) {
+    say(`Could not store the song: ${error?.message ?? 'storage is full'}`);
+  }
+  library.push(added);
+  renderSongs();
+  await selectSong(added);
+}
+
+function updateControls() {
+  const ready = tracks.length > 0;
+  const recording = engine.recording;
+  $('#play').disabled = $('#stop').disabled = !ready || starting;
+  $('#record').disabled = !ready || guide < 0 || starting;
+  $('#record').textContent = recording ? '■ Finish take' : '● Record';
+  $('#record').setAttribute('aria-pressed', String(recording));
+  for (const button of document.querySelectorAll('[data-mode]')) {
+    button.disabled = !ready || recording || (button.dataset.mode !== 'original' && !result);
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  }
+  for (const radio of document.querySelectorAll('[name="guide"]')) radio.disabled = recording || starting;
+  for (const id of ['#export-raw', '#export-adjusted', '#export-mix']) $(id).disabled = !result || busy || recording;
+}
+
+function frame() {
+  if (engine.playing && engine.position >= engine.duration) {
+    if (engine.recording) finish();
+    else engine.pause();
+  }
+  const position = engine.position;
+  $('#time').textContent = `${clock(position)} / ${clock(engine.duration)}`;
+  $('#play').textContent = engine.playing && !engine.recording ? 'Pause' : 'Play';
+  for (const t of tracks) if (t.head) t.head.style.left = `${position / (engine.duration || 1) * 100}%`;
+  drawPitch(position);
+  requestAnimationFrame(frame);
+}
+
+async function main() {
+  await engine.init();
+  try {
+    for (const [key, value] of Object.entries(JSON.parse(localStorage.getItem(SETTINGS)) ?? {})) {
+      if (knobs[key] && Number.isFinite(value)) knobs[key].value = value;
+    }
+  } catch { /* the defaults */ }
+
+  for (const [key, knob] of Object.entries(knobs)) {
+    knob.addEventListener('input', () => {
+      try {
+        localStorage.setItem(SETTINGS, JSON.stringify(Object.fromEntries(Object.entries(knobs).map(([k, v]) => [k, v.value]))));
+      } catch { /* not remembered */ }
+      if (['tune', 'loud', 'timing', 'latency'].includes(key)) {
+        if (!engine.recording) reprocess();
+      } else engine.update(parts(mode, engine.recording));
+    });
+  }
+  $('#play').addEventListener('click', togglePlay);
+  $('#stop').addEventListener('click', stop);
+  $('#record').addEventListener('click', record);
+  for (const button of document.querySelectorAll('[data-mode]')) button.addEventListener('click', () => setMode(button.dataset.mode));
+  for (const kind of ['raw', 'adjusted', 'mix']) $(`#export-${kind}`).addEventListener('click', () => exportWav(kind));
+  $('#files').addEventListener('change', async e => {
+    await importSong(e.target.files);
+    e.target.value = '';
+  });
+  onDrop(async drop => {
+    const { files, folder } = await drop;
+    if (files.length) await importSong(files, folder || undefined);
+  });
+  $('#remove').addEventListener('click', async () => {
+    if (!confirm(`Remove "${song.title}" from this device?`)) return;
+    await localSongs.remove(song.id);
+    unload();
+    song = null;
+    $('#credit').hidden = true;
+    await refreshLibrary();
+  });
+  addEventListener('keydown', e => {
+    if (e.code !== 'Space' || e.target.closest('button, input, label, .dial') || !tracks.length) return;
+    e.preventDefault();
+    togglePlay();
+  });
+  addEventListener('beforeunload', e => { if (unsaved || engine.recording) e.preventDefault(); });
+  addEventListener('resize', drawWaves);
+
+  updateControls();
+  requestAnimationFrame(frame);
+  await refreshLibrary();
+  const first = library.find(s => s.tracks.some(t => VOCAL.test(t.name)));
+  if (first) await selectSong(first);
+  else say('Add a song with a vocal track to start.');
+}
+
+main().catch(error => {
+  console.error(error);
+  say(`This browser could not start the app: ${error.message}`);
+});

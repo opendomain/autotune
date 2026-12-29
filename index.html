@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sing-Along Autotune</title>
+  <meta name="theme-color" content="#16181b">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <aside>
+    <h1>Sing-Along Autotune</h1>
+    <ul id="songs"></ul>
+    <label class="button" title="Select the audio files of all tracks of a song, including the vocal. They stay on this device">Add song…<input id="files" type="file" accept="audio/*" multiple></label>
+    <p class="hint">Select all of a song's track files at once, or drop them or their folder on the page.</p>
+    <button id="remove" hidden title="Delete this song from this device">Remove song</button>
+  </aside>
+
+  <main>
+    <header>
+      <button id="play" title="Play or pause (Space)">Play</button>
+      <button id="stop" title="Stop. While recording, this finishes the take">Stop</button>
+      <button id="record" title="Sing along from the playhead. The vocal track is left out of what you hear">● Record</button>
+      <output id="time">00:00.0 / 00:00.0</output>
+      <span class="modes" role="group" aria-label="Which vocal to hear">
+        <button data-mode="original" title="Hear the singer of the song">Original</button>
+        <button data-mode="raw" title="Hear your recording as it was sung">My raw take</button>
+        <button data-mode="tuned" title="Hear your recording with the knobs applied">Tuned</button>
+      </span>
+    </header>
+    <p id="status" role="status"></p>
+
+    <section id="studio" aria-label="Your voice">
+      <div class="knobs">
+        <rotary-knob data-key="tune" label="AUTO TUNE" title="Moves your pitch towards the pitch of the vocal track, in your own octave. 100% is exactly on it" min="0" max="100" default="100" unit="%"></rotary-knob>
+        <rotary-knob data-key="loud" label="AUTO LOUD" title="Moves your volume towards the volume of the vocal track, phrase by phrase" min="0" max="100" default="70" unit="%" class="blue"></rotary-knob>
+        <rotary-knob data-key="timing" label="AUTO TIMING" title="Moves each of your phrases to where the vocal track sings it: later if you were early, earlier if you were late (up to 1 second)" min="0" max="100" default="100" unit="%" class="violet"></rotary-knob>
+        <rotary-knob data-key="harmony" label="HARMONIZE" title="Blends in the original vocal. 0% is only you, 100% is only the original" min="0" max="100" default="0" unit="%" class="red"></rotary-knob>
+      </div>
+      <div class="knobs small">
+        <rotary-knob data-key="voice" label="MY VOICE" title="Volume of your voice in the mix" min="-24" max="12" default="0" unit="dB"></rotary-knob>
+        <rotary-knob data-key="guide" label="GUIDE" title="How much of the original vocal you hear while recording. 0% leaves it out" min="0" max="100" default="0" unit="%"></rotary-knob>
+        <rotary-knob data-key="latency" label="MIC DELAY" title="How late your microphone and speakers are together. Raise it if your raw take sounds behind the music. You can change it after singing" min="0" max="500" default="60" unit="ms"></rotary-knob>
+      </div>
+      <label title="Only with headphones: on speakers it howls"><input type="checkbox" id="monitor"> Hear myself while recording</label>
+      <p class="hint">Wear headphones, so that the microphone records only your voice. The four corrections are applied to your take after you sing; turn them at any time.</p>
+      <canvas id="pitch" aria-label="Pitch of the vocal track and of your voice"></canvas>
+      <p class="hint legend"><span class="c-guide">■ vocal track</span> <span class="c-raw">■ as you sang</span> <span class="c-tuned">■ tuned</span></p>
+      <div class="exports">
+        <span>Export WAV:</span>
+        <button id="export-raw" title="Your microphone recording without changes, lined up with the song">My recording</button>
+        <button id="export-adjusted" title="Your voice with all four knobs applied, lined up with the song">Adjusted vocal</button>
+        <button id="export-mix" title="The whole song with your adjusted vocal">Full song mix</button>
+      </div>
+    </section>
+
+    <p id="credit" class="hint" hidden></p>
+    <div id="lanes"></div>
+  </main>
+</body>
+</html>

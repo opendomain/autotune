@@ -1,0 +1,56 @@
+:root { color-scheme: dark; font: 14px system-ui, sans-serif; --panel: #24272c; --line: #3a3f47; --accent: #4cc38a; --vocal: #e0b341; }
+* { box-sizing: border-box; }
+body { margin: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; background: #16181b; color: #e8e8e8; }
+aside { padding: 16px; border-right: 1px solid var(--line); }
+main { padding: 16px; min-width: 0; }
+h1 { font-size: 18px; }
+#songs { list-style: none; padding: 0; }
+#songs button { width: 100%; text-align: left; margin-bottom: 6px; }
+#songs [aria-current="true"] { border-color: var(--accent); }
+button, .button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; }
+[hidden] { display: none !important; }
+.button { display: block; text-align: center; margin-bottom: 6px; }
+.button input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.button:focus-within, :focus-visible { outline: 2px solid var(--accent); }
+.hint { color: #9aa0a8; font-size: 12px; }
+header, .exports, .knobs, .modes { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.modes { margin-left: auto; gap: 4px; }
+.modes [aria-pressed="true"] { background: #23704e; }
+#record { border-color: #b33a3a; color: #ff8080; }
+#record[aria-pressed="true"] { background: #b33a3a; color: white; }
+#time { font: 20px ui-monospace, monospace; color: var(--accent); }
+#status { min-height: 1.4em; }
+#studio { background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; padding: 12px; }
+.knobs { gap: 8px 28px; margin-bottom: 10px; }
+rotary-knob { display: flex; flex-direction: column; align-items: center; font-size: 11px; --cap: #d7d9dd; }
+rotary-knob.blue { --cap: #5b9dff; }
+rotary-knob.violet { --cap: #b48cff; }
+rotary-knob.red { --cap: #ff6b6b; }
+.dial { width: 52px; height: 52px; border-radius: 50%; background: #0f1012; border: 3px solid var(--cap); position: relative; touch-action: none; cursor: ns-resize; rotate: var(--angle); margin-bottom: 4px; }
+.dial::after { content: ""; position: absolute; left: calc(50% - 1.5px); top: 2px; width: 3px; height: 16px; background: var(--cap); }
+.small .dial { width: 36px; height: 36px; }
+.small .dial::after { height: 11px; }
+#pitch { display: block; width: 100%; height: 140px; background: #0f1012; border-radius: 6px; }
+.c-guide { color: var(--vocal); } .c-raw { color: #8b929c; } .c-tuned { color: var(--accent); }
+#lanes { display: grid; gap: 6px; margin-top: 12px; }
+.lane { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 10px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+.lane.vocal { border-color: var(--vocal); background: #e0b34118; }
+.lane.guide { border-width: 2px; background: #e0b34130; }
+.strip { display: grid; gap: 4px; align-content: center; min-width: 0; }
+.strip > div { display: flex; gap: 6px; align-items: center; }
+.strip strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.strip button { font-size: 11px; padding: 2px 7px; }
+.strip input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.strip label { font-size: 12px; white-space: nowrap; }
+[data-key="solo"][aria-pressed="true"] { background: #b58900; }
+[data-key="mute"][aria-pressed="true"] { background: #b33a3a; }
+.wave { position: relative; min-height: 52px; background: #0f1012; border-radius: 4px; overflow: hidden; cursor: pointer; }
+.wave canvas { position: absolute; width: 100%; height: 100%; }
+.head { position: absolute; top: 0; bottom: 0; width: 1px; background: white; }
+body.dropping::after { content: "Drop the track files to add a song"; position: fixed; inset: 12px; z-index: 1; display: grid; place-items: center; font-size: 22px; background: #16181be6; border: 3px dashed var(--accent); border-radius: 12px; pointer-events: none; }
+@media (max-width: 900px) { .lane { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+}
